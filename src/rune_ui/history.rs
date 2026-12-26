@@ -20,7 +20,6 @@ use crate::desktop::i18n::{event_age, tr, tr_fill, tr_named};
 use crate::history::playback::Playback;
 use crate::history::stats::{AppCount, DayCount, HistoryStats, ProfileOutputTime};
 use crate::history::{History, HistoryEntry, HistoryKind, HistoryRetention, Transcript};
-use crate::transcription::models::TranscriptionModelId;
 
 mod actions;
 mod audio;
@@ -69,13 +68,10 @@ pub(super) struct HistoryPane {
     /// Every selected entry, when several are, and the Delete confirmation
     /// while the card shows one.
     pub(super) selection: selection::Selection,
-    /// Labs › Keep recordings: the installed models Transcribe again
-    /// offers, read when its menu opens.
-    models: Vec<(TranscriptionModelId, std::borrow::Cow<'static, str>)>,
     /// The latest Transcribe again, for one entry.
     pub(super) again: Option<Again>,
-    /// A model chosen for Transcribe again that takes a language hint,
-    /// waiting for its language and Transcribe.
+    /// Transcribe again was pressed and waits for its language and
+    /// Transcribe.
     pub(super) pending: Option<Pending>,
     /// The version whose Copy was pressed last: entry and index.
     pub(super) version_copied: Option<(u64, usize)>,
@@ -92,15 +88,13 @@ pub(super) struct HistoryPane {
     pub(super) audio: Option<AudioCopy>,
 }
 
-/// Transcribe again's chosen model and the language for this one run.
+/// The entry to transcribe again and the language for this one run.
 pub(super) struct Pending {
     pub(super) id: u64,
-    model: TranscriptionModelId,
-    name: String,
     pub(super) language: String,
 }
 
-/// One entry's recording transcribed again with another model.
+/// One entry's recording transcribed again.
 pub(super) struct Again {
     pub(super) id: u64,
     /// The model's name.
@@ -572,74 +566,22 @@ pub(super) fn clear(ui: &mut Ui) {
     }
 }
 
-/// The models Transcribe again can use: every available one that is
-/// installed for the language it would run in.
-fn installed_models(ui: &Ui) -> Vec<(TranscriptionModelId, std::borrow::Cow<'static, str>)> {
-    crate::transcription::models::all_models()
-        .into_iter()
-        .filter(|model| model.available())
-        .filter(|model| {
-            let selection = ui.settings.transcription_for_model(model.id);
-            crate::transcription::models::is_installed(model, &selection.language)
-        })
-        .map(|model| (model.id, model.name.clone()))
-        .collect()
-}
-
-/// The languages Transcribe again offers for `model`: Auto when it detects
-/// the language, then the ones it supports. `None` when it takes no hint, or
-/// has only one, so there is nothing to choose.
-pub(super) fn language_choices(model: TranscriptionModelId) -> Option<Vec<&'static str>> {
-    let model = crate::transcription::models::definition(model);
-    let choices = model.language_choices();
-    (model.accepts_language_hint && choices.len() > 1).then_some(choices)
-}
-
-/// A model chosen from Transcribe again's menu: one that takes a language
-/// waits for it, starting at the saved language; any other runs at once.
-pub(super) fn choose_model(ui: &mut Ui, id: u64, model: TranscriptionModelId, name: &str) {
+/// Transcribe again was pressed: it waits for a language, starting at the
+/// saved one.
+pub(super) fn choose_language(ui: &mut Ui, id: u64) {
     ui.open = None;
-    let Some(choices) = language_choices(model) else {
-        ui.history.pending = None;
-        transcribe_again(ui, id, model, name, None);
-        return;
-    };
-    let saved = &ui.settings.transcription.language;
-    let language = if choices.contains(&saved.as_str()) {
-        saved.clone()
-    } else {
-        ui.settings.transcription_for_model(model).language
-    };
     ui.history.pending = Some(Pending {
         id,
-        model,
-        name: name.to_owned(),
-        language,
+        language: ui.settings.transcription.language.clone(),
     });
 }
 
-/// Runs the pending model with its chosen language.
+/// Transcribes the pending entry's recording again in its chosen language,
+/// for this run only.
 fn transcribe_pending(ui: &mut Ui) {
-    if let Some(pending) = ui.history.pending.take() {
-        transcribe_again(
-            ui,
-            pending.id,
-            pending.model,
-            &pending.name,
-            Some(&pending.language),
-        );
-    }
-}
-
-/// Starts transcribing entry `id`'s recording again with `model`, in
-/// `language` for this run only, or the model's usual language.
-fn transcribe_again(
-    ui: &mut Ui,
-    id: u64,
-    model: TranscriptionModelId,
-    name: &str,
-    language: Option<&str>,
-) {
+    let Some(Pending { id, language }) = ui.history.pending.take() else {
+        return;
+    };
     ui.open = None;
     if ui
         .history
@@ -657,10 +599,11 @@ fn transcribe_again(
     else {
         return;
     };
-    let mut selection = ui.settings.transcription_for_model(model);
-    if let Some(language) = language {
-        selection.language = language.into();
-    }
+    let selection = crate::transcription::models::TranscriptionSelection {
+        language: language.clone(),
+        ..ui.settings.transcription.clone()
+    };
+    let model = selection.model.name();
     let (sender, receiver) = channel();
     let waker = ui.modes.waker.clone();
     let started = std::thread::Builder::new()
@@ -673,10 +616,8 @@ fn transcribe_again(
         });
     ui.history.again = Some(Again {
         id,
-        model: name.into(),
-        language: language
-            .filter(|language| *language != crate::transcription::models::AUTO_LANGUAGE)
-            .map(str::to_owned),
+        model: model.into(),
+        language: (language != crate::transcription::models::AUTO_LANGUAGE).then_some(language),
         worker: started.is_ok().then_some(receiver),
         result: started.err().map(|error| Err(error.to_string())),
         copied: false,
@@ -1151,48 +1092,24 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         .child(ld::card_scroll(p, "detail-scroll", body))
 }
 
-/// Labs › Keep recordings: Transcribe again's menu of installed models, and
-/// the latest run for this entry with Copy and Replace.
+/// Labs › Keep recordings: Transcribe again, and the latest run for this entry with Copy and Replace.
 fn again_section(ui: &Ui, p: Paint, id: u64, layer: &mut Vec<El>) -> El {
     let again = ui.history.again.as_ref().filter(|again| again.id == id);
     let running = again.is_some_and(|again| again.worker.is_some());
-    let labels: Vec<&str> = ui
-        .history
-        .models
-        .iter()
-        .map(|(_, name)| name.as_ref())
-        .collect();
     let current = match again {
         Some(again) if running => tr_fill("Transcribing with {}…", &again.model),
         _ => tr("Transcribe again").to_string(),
     };
-    let menu = Select::new("history-again", &labels)
-        .appearance(SelectAppearance::Inline)
-        .current(Some(&current))
-        .open(!running && ui.open == Some(Menu::HistoryAgain))
-        .on_toggle(|ui: &mut Ui| {
-            if ui.open == Some(Menu::HistoryAgain) {
-                ui.open = None;
-            } else {
-                ui.history.models = installed_models(ui);
-                ui.open = Some(Menu::HistoryAgain);
+    let menu = small_button(
+        p,
+        "history-again",
+        &current,
+        move |ui: &mut Ui, _: &mut Tx| {
+            if !running {
+                choose_language(ui, id);
             }
-        })
-        .on_close(|ui: &mut Ui| ui.open = None)
-        .on_choose(move |ui: &mut Ui, choice: &str, _: &mut Tx| {
-            let chosen = ui
-                .history
-                .models
-                .iter()
-                .find(|(_, name)| name == choice)
-                .map(|(model, name)| (*model, name.to_string()));
-            if let Some((model, name)) = chosen {
-                choose_model(ui, id, model, &name);
-            }
-        })
-        .build(p.k, layer)
-        .label(tr("Transcribe again"))
-        .a11y_value(current.clone());
+        },
+    );
     let mut section = col()
         .key("again")
         .gap(6.0)
@@ -1346,21 +1263,13 @@ fn again_section(ui: &Ui, p: Paint, id: u64, layer: &mut Vec<El>) -> El {
     section
 }
 
-/// The chosen model's language for this run, and Transcribe.
+/// The language for this run, and Transcribe.
 fn language_row(ui: &Ui, p: Paint, pending: &Pending, layer: &mut Vec<El>) -> El {
     use crate::transcription::models::{language_name, menu_order};
-    let choices = language_choices(pending.model)
-        .map(|choices| menu_order(&choices))
-        .unwrap_or_default();
+    let choices = menu_order(&crate::transcription::models::language_choices());
     let labels: Vec<&'static str> = choices.iter().copied().map(language_name).collect();
-    let current = tr_named(
-        "{model} · Language: {language}",
-        &[
-            ("model", pending.name.as_str()),
-            ("language", language_name(&pending.language)),
-        ],
-    );
-    let open = ui.open == Some(Menu::HistoryAgainLanguage);
+    let current = tr_fill("Language: {}", language_name(&pending.language));
+    let open = ui.open == Some(Menu::HistoryAgain);
     let chosen = choices
         .iter()
         .position(|code| *code == pending.language)
@@ -1387,8 +1296,7 @@ fn language_row(ui: &Ui, p: Paint, pending: &Pending, layer: &mut Vec<El>) -> El
             "again-language-content".into(),
             chosen,
             |ui: &mut Ui| {
-                ui.open = (ui.open != Some(Menu::HistoryAgainLanguage))
-                    .then_some(Menu::HistoryAgainLanguage);
+                ui.open = (ui.open != Some(Menu::HistoryAgain)).then_some(Menu::HistoryAgain);
             },
         ))
         .label(tr("Language"))

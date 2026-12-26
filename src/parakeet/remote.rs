@@ -60,7 +60,7 @@ impl RemoteOwner {
 
 impl DictationWorker {
     /// A programmatic capture's final clip. remote is the remote backend
-    /// pinned by its start, or None for the local model.
+    /// pinned by its start, or None for Soniox.
     pub fn transcribe_service(
         &self,
         clip: DictationClip,
@@ -88,9 +88,7 @@ pub(super) struct PendingRemote {
 }
 
 impl PendingTranscription for PendingRemote {
-    fn wait(
-        mut self: Box<Self>,
-    ) -> std::result::Result<crate::transcription::engine::Transcribed, String> {
+    fn wait(mut self: Box<Self>) -> std::result::Result<crate::transcription::Transcribed, String> {
         // Quit stops remote work before it drains inference: fail before
         // waiting on attachments or starting a worker after that.
         {

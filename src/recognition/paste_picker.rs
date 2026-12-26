@@ -10,11 +10,7 @@ use crate::paste::{
     recent::{self, Request, Target, Version},
 };
 use crate::suppression::InputEvent;
-use crate::transcription::engine::TranscriptionEngine;
-use std::sync::{
-    Arc,
-    mpsc::{self, SyncSender},
-};
+use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
 /// The Paste Last picker, and Labs › Keep cancelled words, as the listener
@@ -26,7 +22,6 @@ use std::time::{Duration, Instant};
 /// words again.
 pub(super) struct Lab {
     history: Option<History>,
-    engine: Option<Arc<TranscriptionEngine>>,
     picker: Picker,
     writer: Option<super::cancelled_words::Writer>,
     /// Whether Keep cancelled words is on.
@@ -34,11 +29,10 @@ pub(super) struct Lab {
 }
 
 impl Lab {
-    pub fn new(history: Option<History>, engine: Option<Arc<TranscriptionEngine>>) -> Self {
+    pub fn new(history: Option<History>) -> Self {
         Self {
             picker: Picker::new(history.clone()),
             history,
-            engine,
             writer: None,
             keep_cancelled: false,
         }
@@ -63,8 +57,7 @@ impl Lab {
         }
         if self.writer.is_none() {
             let history = self.history.clone()?;
-            let engine = self.engine.clone()?;
-            self.writer = super::cancelled_words::Writer::start(history, engine);
+            self.writer = super::cancelled_words::Writer::start(history);
         }
         self.writer.as_ref()
     }
@@ -283,7 +276,7 @@ mod tests {
         let key = |code, down, flags| InputEvent::Key { code, down, flags };
         let held = OPTION_KEY_MASK | SHIFT_KEY_MASK;
         let at = |ms| CaptureInstant::from_nanos(ms * 1_000_000u64);
-        let mut lab = Lab::new(None, None);
+        let mut lab = Lab::new(None);
         lab.sync(false);
         let picker = lab.picker();
         assert_eq!(picker.hold.press(binding, at(0), true), Effect::Wait);
@@ -302,7 +295,7 @@ mod tests {
             key_code: Some(9),
         };
         let at = |ms| CaptureInstant::from_nanos(ms * 1_000_000u64);
-        let mut lab = Lab::new(None, None);
+        let mut lab = Lab::new(None);
         lab.sync(false);
         let picker = lab.picker();
         assert_eq!(picker.hold.press(binding, at(0), true), Effect::Wait);
@@ -314,7 +307,7 @@ mod tests {
     /// off drops the writer again.
     #[test]
     fn only_keep_cancelled_words_keeps_cancelled_words() {
-        let mut lab = Lab::new(None, None);
+        let mut lab = Lab::new(None);
         lab.sync(false);
         assert!(!lab.keep_cancelled && lab.writer().is_none());
         lab.sync(true);

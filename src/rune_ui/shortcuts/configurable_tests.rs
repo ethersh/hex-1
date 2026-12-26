@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_settings::{
-    AppSettings, ExtraDictationMode, HotkeyBinding, HotkeyKey, HotkeyModifiers, KeyboardModelChoice,
+    AppSettings, ExtraDictationMode, HotkeyBinding, HotkeyKey, HotkeyModifiers,
 };
 use crate::desktop::host::{DesktopGrantedShortcut, DesktopShortcuts};
 use crate::dictation::ShortcutMode;
@@ -198,17 +198,11 @@ fn labs_actions_hide_until_enabled_and_show_unbound() {
     let mut settings = keyed_settings();
     settings.raw_dictation_hotkey = Some(binding("r"));
     settings.second_dictation_hotkey = Some(binding("b"));
-    settings.model_switch_other = Some(KeyboardModelChoice {
-        model: settings.transcription.model,
-        language: "en".into(),
-    });
-    settings.model_switch_hotkey = Some(binding("m"));
     settings.meetings.enabled = true;
     settings.meetings.hotkey = Some(binding("g"));
     settings.terminal_paste_hotkey = Some(binding("t"));
     settings.typed_text_hotkey = Some(binding("y"));
     settings.labs.second_dictation_shortcut = true;
-    settings.labs.model_switch_shortcut = true;
     settings.labs.meeting_shortcut = true;
     settings.labs.terminal_paste_shortcut = true;
     settings.labs.typed_text = true;
@@ -217,10 +211,6 @@ fn labs_actions_hide_until_enabled_and_show_unbound() {
     assert_eq!(
         get(&rows, "Second dictation shortcut").keys,
         binding("b").keycaps()
-    );
-    assert_eq!(
-        get(&rows, "Switch speech models").keys,
-        binding("m").keycaps()
     );
     assert_eq!(
         get(&rows, "Start or stop a meeting recording").keys,
@@ -251,7 +241,6 @@ fn labs_actions_hide_until_enabled_and_show_unbound() {
     // Unbound optional actions stay listed as Not assigned.
     let mut unbound = settings.clone();
     unbound.second_dictation_hotkey = None;
-    unbound.model_switch_hotkey = None;
     unbound.meetings.hotkey = None;
     unbound.typed_text_hotkey = None;
     let rows = catalogue(&ui_for(
@@ -261,17 +250,11 @@ fn labs_actions_hide_until_enabled_and_show_unbound() {
     ));
     for action in [
         "Second dictation shortcut",
-        "Switch speech models",
         "Start or stop a meeting recording",
         "Transform typed text",
     ] {
         assert!(get(&rows, action).keys.is_empty(), "{action}");
     }
-
-    // Model switch needs its other model before it is available at all.
-    settings.model_switch_other = None;
-    let rows = catalogue(&mac(settings.clone()));
-    assert!(find(&rows, "Switch speech models").is_none());
 
     // Meetings disabled hides its shortcut even with the Lab on.
     settings.meetings.enabled = false;
@@ -288,7 +271,6 @@ fn labs_actions_hide_until_enabled_and_show_unbound() {
     ));
     for action in [
         "Second dictation shortcut",
-        "Switch speech models",
         "Start or stop a meeting recording",
         "Terminal paste shortcut",
         "Transform typed text",
@@ -563,16 +545,11 @@ fn ids_are_stable_unique_and_groups_are_v3_plus_screenshots() {
     settings.labs.caps_lock_dictation = true;
     settings.labs.second_dictation_shortcut = true;
     settings.labs.more_dictation_shortcuts = true;
-    settings.labs.model_switch_shortcut = true;
     settings.labs.meeting_shortcut = true;
     settings.labs.terminal_paste_shortcut = true;
     settings.labs.typed_text = true;
     settings.labs.translate = true;
     settings.labs.annotate_replay = true;
-    settings.model_switch_other = Some(KeyboardModelChoice {
-        model: settings.transcription.model,
-        language: "en".into(),
-    });
     settings.meetings.enabled = true;
     #[cfg(hex_capture)]
     {

@@ -137,25 +137,6 @@ pub(super) fn status_pill(p: Paint, key: &str, label: &str, tone: Tone) -> El {
         )
 }
 
-/// A list's group heading (a task, a day).
-pub(super) fn group_label(p: Paint, key: &str, label: &str, first: bool) -> El {
-    text(label)
-        .key(key)
-        .role("heading")
-        .level(3)
-        .font(p.k.ty.small_medium)
-        .color(p.muted())
-        .px(LIST_ROW_PX)
-        .pt(group_label_top(first))
-        .pb(GROUP_LABEL_BOTTOM)
-}
-
-const GROUP_LABEL_BOTTOM: f32 = 6.0;
-
-fn group_label_top(first: bool) -> f32 {
-    if first { 4.0 } else { 16.0 }
-}
-
 /// A source list, as in a native sidebar: Tab enters at the selected row,
 /// Up and Down select as they move, and typing selects a row by its name.
 pub(super) fn source_list(list: El) -> El {

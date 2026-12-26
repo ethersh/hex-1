@@ -86,7 +86,6 @@ fn owner_with_transport(
         environment,
         PendingInputEvents::default(),
         false,
-        None,
         ListenerWake::default(),
     );
     std::mem::forget(opened);
@@ -139,7 +138,6 @@ fn bluetooth_input_starts_closed_while_idle_and_opens_on_press() {
         RecordingEnvironmentController::for_test(),
         PendingInputEvents::default(),
         false,
-        None,
         ListenerWake::default(),
     );
     let now = Instant::now();
@@ -593,7 +591,6 @@ fn keep_bluetooth_mic_warm_backs_off_cleanly_on_open_failed_instead_of_spinning(
         RecordingEnvironmentController::for_test(),
         PendingInputEvents::default(),
         false,
-        None,
         ListenerWake::default(),
     );
     owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
@@ -665,7 +662,6 @@ fn live_runtime_toggle_wakes_parked_dictation_audio_worker_immediately() {
         RecordingEnvironmentController::for_test(),
         PendingInputEvents::default(),
         false,
-        None,
         ListenerWake::default(),
     )
     .unwrap();

@@ -4,15 +4,12 @@
 //! `"Setting up Hex"` flies smoothly up to the top bar during the demo and
 //! permissions, then back to centre stage for `"Hex is ready"`.
 
-use crate::desktop::i18n::{tr, tr_named};
-use rune::{Align, El, MotionIntent, Spring, Transition, el, icon, row, text};
-#[cfg(not(test))]
-use std::sync::Mutex;
-
 use super::super::controls::Paint;
 use super::fixture::{Download, Language};
 use super::hex_meter::hex_meter;
 use super::stories::{Flow, Onboard, Step};
+use crate::desktop::i18n::{tr, tr_named};
+use rune::{Align, El, MotionIntent, Spring, Transition, el, icon, row, text};
 
 /// Shared-element id carried by the thin single-hexagon mark from the top-bar
 /// pill to the Ready landing.
@@ -32,6 +29,7 @@ const HEIGHT: f32 = 30.0;
 /// Whether the download sits in the top bar rather than on the page.
 pub(crate) fn up(s: &Onboard) -> bool {
     s.flow == Flow::FirstRun
+        && s.live.is_none()
         && !s.had_model
         && s.download.is_some()
         && s.step() != Step::Ready
@@ -52,60 +50,10 @@ pub(crate) fn after_flight(el: El, s: &Onboard) -> El {
         .opacity_motion(AFTER_FLIGHT)
 }
 
-/// What the real first run calls [`Language::Other`]: the language it
-/// downloads. Each run replaces it, so a later setup never shows the
-/// language of an earlier one. Tests keep one per thread, as `i18n` does.
-#[cfg(not(test))]
-static OTHER: Mutex<String> = Mutex::new(String::new());
-
-#[cfg(test)]
-thread_local! {
-    static OTHER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-}
-
-/// The story fixture's own other language, until a real run sets one.
-const OTHER_FALLBACK: &str = "French";
-
-#[cfg(test)]
-fn set_other(value: String) {
-    OTHER.with(|other| *other.borrow_mut() = value);
-}
-
-#[cfg(not(test))]
-fn set_other(value: String) {
-    *OTHER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = value;
-}
-
-pub(crate) fn set_other_label(label: Option<&str>) {
-    set_other(label.map_or_else(String::new, str::to_owned));
-}
-
-#[cfg(test)]
-fn other_label() -> String {
-    OTHER.with(|other| other.borrow().clone())
-}
-
-#[cfg(not(test))]
-fn other_label() -> String {
-    OTHER.lock().map_or_else(
-        |poisoned| poisoned.into_inner().clone(),
-        |label| label.clone(),
-    )
-}
-
-pub(crate) fn language_label(language: Language) -> String {
+pub(crate) fn language_label(language: Language) -> &'static str {
     match language {
-        Language::English => "English".into(),
-        Language::Other => {
-            let label = other_label();
-            if label.is_empty() {
-                OTHER_FALLBACK.into()
-            } else {
-                label
-            }
-        }
+        Language::English => "English",
+        Language::Other => "French",
     }
 }
 
@@ -204,7 +152,7 @@ pub(crate) fn language_capsule<S: 'static>(
             .label(tr("Language"))
             .description(tr_named(
                 "Choosing it switches the language to {language}",
-                &[("language", &next_label)],
+                &[("language", next_label)],
             ))
             .a11y_value(language_label(language))
             .focusable(true)

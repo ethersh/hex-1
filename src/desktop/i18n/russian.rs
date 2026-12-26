@@ -1442,7 +1442,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Shorten long pauses before the recording is turned into text, so slow computers paste sooner", "Сокращайте длинные паузы до превращения записи в текст, чтобы медленные компьютеры вставляли быстрее"),
     ("Add your own speech model files saved in smaller formats (Q6_K, Q5_K, or Q4_K). They take less space, but Hex hasn't checked them, so accuracy may vary.", "Добавляйте свои файлы моделей речи, сохранённые в меньших форматах (Q6_K, Q5_K или Q4_K). Они занимают меньше места, но Hex их не проверял, поэтому точность может отличаться."),
     ("Show only downloaded speech models in the list, with the space they take", "Показывайте в списке только загруженные модели речи и занимаемое ими место"),
-    ("Keep the audio of your dictations in History, so you can turn them into text again with another speech model", "Сохраняйте звук своих диктовок в Истории, чтобы снова превратить их в текст другой моделью речи"),
     ("Show a link to what changed in this version at the bottom of the sidebar", "Показывайте внизу боковой панели ссылку на изменения в этой версии"),
     ("Add a shortcut that runs your Output steps on text you typed and replaces it.", "Добавьте сочетание, которое применяет ваши шаги Вывода к уже введённому тексту и заменяет его."),
     ("On GNOME, float the recording offer and the small recording indicator over your call. Works only while XWayland is already running", "В GNOME показывайте предложение записи и маленький индикатор записи поверх звонка. Работает, только когда XWayland уже запущен"),

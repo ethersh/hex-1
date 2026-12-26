@@ -61,17 +61,12 @@ pub(super) fn handle_hotkey_action(
                 )
             });
             dictation.set_hotkey_remote(remote.is_some());
-            let ocr = if remote.is_some() {
-                crate::dictation::ocr_capture::OcrCapture::default()
-            } else {
-                crate::dictation::ocr_capture::OcrCapture::start_for_capture()
-            };
             let accepted = start_with_hud(indicator, || dictation.start(action_at));
             if !matches!(accepted, Ok(true)) {
                 crate::screenshots::narration::ended();
                 return accepted;
             }
-            worker.begin_hotkey(remote, ocr);
+            worker.begin_hotkey(remote);
             // This capture remembers the press it started from. The latch
             // clears once the stream is back, but this capture still owes
             // the tone its cold press deferred.
@@ -147,24 +142,6 @@ pub(super) fn handle_hotkey_action(
                 events,
                 indicator,
             )
-        }
-        // Labs › Model switch shortcut. It records nothing, and the chord's
-        // modifier press may have started a provisional capture, which is
-        // withdrawn as Paste Last's is. A capture already under way keeps its
-        // model: the shortcut is ignored until it ends.
-        HotkeyAction::ModelSwitch => {
-            if crate::audio::recording_environment::intentional_recording_active() {
-                tracing::info!("the model switch shortcut was ignored while a capture records");
-            } else {
-                worker.cancel_hotkey();
-                context.cancel();
-                feedback::retract_start();
-                dictation.cancel()?;
-                // The runtime owns model preparation, so the press only asks
-                // it for the swap.
-                crate::transcription::other_model::request();
-            }
-            emit_engine_state(events, false, worker, device)
         }
         HotkeyAction::Meeting => {
             worker.cancel_hotkey();
@@ -244,7 +221,6 @@ pub(super) fn finish_hotkey_dictation(
                 action_at,
                 tail,
                 retain_diagnostics,
-                worker.remote_pinned(),
                 // Narration lands on its screenshot either way, never pasted.
                 |clip, _| worker.transcribe_printed(clip, print, raw, context.clone(), stop_phrase),
                 device,

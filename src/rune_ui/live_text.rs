@@ -22,7 +22,7 @@ use rune::{
 };
 
 use super::controls::Paint;
-use crate::transcription::engine::Partial;
+use crate::transcription::Partial;
 
 /// The overlay's size: room for about a dozen words on one line.
 pub(crate) const SIZE: (f32, f32) = (560.0, 44.0);

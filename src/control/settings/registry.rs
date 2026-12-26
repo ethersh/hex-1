@@ -88,24 +88,8 @@ const fn read_only(name: &'static str, kind: Kind, about: &'static str, why: &'s
 }
 
 const UNIT: Kind = Kind::Number { min: 0.0, max: 1.0 };
-const MODEL_CHANGE: &str = "change the transcription model with `hex model use`";
 
 pub(super) const KEYS: &[Key] = &[
-    key(
-        "keyboard_model_switching.enabled",
-        Kind::Bool,
-        "Labs: switch the model when the keyboard input source changes (macOS, Windows, X11)",
-    ),
-    key(
-        "keyboard_model_switching.mappings",
-        Kind::Json,
-        "Input-source IDs mapped to a model and language; absent sources don't switch (macOS, Windows, X11)",
-    ),
-    key(
-        "labs.app_model_switching",
-        Kind::Bool,
-        "Saved opt-in: switch the speech model and language with the foreground application (macOS, Windows)",
-    ),
     key(
         "release_microphone_while_idle",
         Kind::Bool,
@@ -205,19 +189,6 @@ pub(super) const KEYS: &[Key] = &[
          external keyboard (with labs.second_dictation_shortcut; Linux and Windows need a key); \
          none (the default) turns it off",
     ),
-    optional(
-        "model_switch_hotkey",
-        Kind::Shortcut(HotkeySlot::ModelSwitch),
-        "Labs: the shortcut that swaps dictation to the other speech model and language, \
-         and back (with labs.model_switch_shortcut and model_switch_other); none (the \
-         default) turns it off",
-    ),
-    optional(
-        "model_switch_other",
-        Kind::Json,
-        "Labs: the model and language the model switch shortcut swaps to, as \
-         {\"model\": ..., \"language\": ...}; none (the default) has no other model",
-    ),
     key(
         "extra_dictation_hotkeys",
         Kind::Json,
@@ -263,14 +234,13 @@ pub(super) const KEYS: &[Key] = &[
     read_only(
         "transcription.model",
         Kind::Text,
-        "The dictation model",
-        MODEL_CHANGE,
+        "The speech model: Soniox's real-time model, over the network",
+        "Hex transcribes only with Soniox",
     ),
-    read_only(
+    key(
         "transcription.language",
         Kind::Text,
-        "The dictation language",
-        MODEL_CHANGE,
+        "The dictation language, such as en, de, or auto to detect it",
     ),
     key(
         "chinese_script",
@@ -297,12 +267,6 @@ pub(super) const KEYS: &[Key] = &[
         "learn_from_corrections",
         Kind::Bool,
         "Add names corrected in text Hex just pasted to Vocabulary, watching only that field for up to 5 minutes; on by default, nothing leaves this Mac (macOS)",
-    ),
-    read_only(
-        "transcription_recents",
-        Kind::Json,
-        "Recently used models, each with its language",
-        "Hex records these as you switch models",
     ),
     key(
         "remote_transcription.backend",
@@ -464,11 +428,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: provisional words beside the HUD while dictating",
     ),
     key(
-        "labs.faster_live_text",
-        Kind::Bool,
-        "Labs: live words with a shorter lookahead, so they appear sooner at a little more GPU work",
-    ),
-    key(
         "labs.compositor_shortcuts",
         Kind::Bool,
         "Labs: on Wayland, shortcuts bind through the compositor's xx-hotkey-v1 protocol where it offers it (Hyprland 0.57 and newer), else the shortcuts portal (Linux)",
@@ -496,13 +455,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.vocabulary_files",
         Kind::Bool,
         "Labs: import vocabulary terms from a CSV file in the Vocabulary sheet, and export the list as one",
-    ),
-    key(
-        "labs.vocabulary_spellings",
-        Kind::Bool,
-        "Labs: models that take no vocabulary (Cohere Transcribe 2, GigaAM, SenseVoice, \
-         Apple Speech) write each vocabulary term in place of its \
-         \"misheard as\" spellings after a whole-clip run; off, they ignore the vocabulary",
     ),
     key(
         "labs.sound_alike_vocabulary",
@@ -561,16 +513,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.mouse_shortcuts",
         Kind::Bool,
         "Labs: record mouse buttons as shortcuts (macOS)",
-    ),
-    key(
-        "labs.unload_idle",
-        Kind::Bool,
-        "Labs: unload the speech model when idle, freeing its memory",
-    ),
-    key(
-        "labs.unload_idle_minutes",
-        Kind::NumberChoice(&["1", "5", "15", "30", "60"]),
-        "Minutes unused before Labs › Free memory when idle unloads the model",
     ),
     key(
         "labs.keep_microphone_open",
@@ -693,11 +635,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: second_dictation_hotkey dictates like the dictation shortcut",
     ),
     key(
-        "labs.model_switch_shortcut",
-        Kind::Bool,
-        "Labs: model_switch_hotkey swaps the dictation model with model_switch_other, and back",
-    ),
-    key(
         "labs.more_dictation_shortcuts",
         Kind::Bool,
         "Labs: up to four more dictation shortcuts, each with its own binding and activation \
@@ -733,11 +670,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: add a space before a dictation pasted right after a word (macOS)",
     ),
     key(
-        "labs.picker_sort_filter",
-        Kind::Bool,
-        "Labs: sort the Local transcription picker by recommendation, size, or name, and show only models for the saved language",
-    ),
-    key(
         "labs.sided_modifier_chords",
         Kind::Bool,
         "Labs: the shortcut recorder keeps which side each modifier of a modifier-only chord is on, such as Right Command + Right Option (macOS)",
@@ -771,16 +703,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a Modes pane in the main sidebar edits each mode's apps and websites, \
          corrections, OpenCode rewrite (on or off, and its model), and transformations; \
          Output stays the read-only view",
-    ),
-    key(
-        "labs.benchmark_details",
-        Kind::Bool,
-        "Labs: the Local transcription picker shows each model's raw error rate (WER or CER), benchmark, source, and conditions",
-    ),
-    key(
-        "labs.parakeet_ultra",
-        Kind::Bool,
-        "Labs: Parakeet Ultra, Moondream's post-trained Parakeet v3, in the Local transcription picker; stays on while it is the dictation model",
     ),
     key(
         "labs.standalone_special_keys",
@@ -911,11 +833,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: list Rise and fall in Sounds and play it when chosen (a rising start and a lower, falling stop); off, a saved rise_and_fall plays classic",
     ),
     key(
-        "labs.skip_pauses",
-        Kind::Bool,
-        "Labs: a dictation transcribed as a whole clip hears only the start and end of each long pause, so slow computers paste sooner (Linux and Windows)",
-    ),
-    key(
         "labs.voice_isolation",
         Kind::Bool,
         "Labs: dictation's microphone opens through Apple's voice processing, so Control Center's Mic Mode can offer Voice Isolation and background noise is reduced; meetings, captures, and the level meter stay on normal capture (macOS)",
@@ -1039,21 +956,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.output_fixes",
         Kind::Bool,
         "Labs: Output's Try card offers Vocabulary and Fix this, which copies an agent prompt naming the wrong result",
-    ),
-    key(
-        "labs.model_in_place",
-        Kind::Bool,
-        "Labs: the speech model picker's Use model file where it is… adds a GGUF file without copying it, so several accounts can share one file",
-    ),
-    key(
-        "labs.k_quant_models",
-        Kind::Bool,
-        "Labs: add your own speech model files that use Q6_K, Q5_K, or Q4_K weights (macOS); they are smaller than Q8_0 but Hex hasn't verified them",
-    ),
-    key(
-        "labs.picker_downloaded",
-        Kind::Bool,
-        "Labs: the speech model picker's All speech models view offers Only downloaded models, with the space they take",
     ),
     key(
         "labs.windows_proxy_sign_in",
@@ -1259,11 +1161,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: hold translate_hotkey to speak and translate into translate_target, then show and speak the result (macOS 26+)",
     ),
     key(
-        "labs.local_ocr",
-        Kind::Bool,
-        "Labs: read text from the focused window screenshot locally and add it as dictation context",
-    ),
-    key(
         "labs.keyboard_shortcuts",
         Kind::Bool,
         "Labs: a read-only Shortcuts pane lists every available keyboard shortcut in one place (dev builds)",
@@ -1436,11 +1333,6 @@ pub(super) const KEYS: &[Key] = &[
             "it", "nl",
         ]),
         "Interface language; none follows the system",
-    ),
-    key(
-        "transcription_device",
-        Kind::Choice(&["auto", "gpu", "cpu"]),
-        "Where the speech model runs: auto (a GPU unless it failed before), gpu, or cpu (Linux and Windows)",
     ),
     key(
         "indicator_position",

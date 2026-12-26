@@ -6,7 +6,7 @@ use rune_kit::{Select, SelectAppearance};
 
 use super::*;
 use crate::meeting::retranscribe::{Progress, Request};
-use crate::transcription::models::{definition, language_name, menu_order};
+use crate::transcription::models::{language_name, menu_order};
 
 /// The language chosen for meeting `id`'s next run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,11 +24,9 @@ fn running(meeting: &Meeting) -> bool {
     matches!(meeting.again, Some(Progress::Running { .. }))
 }
 
-/// The languages the dictation model offers a run, or `None` when it hears
-/// the language itself.
-fn choices(ui: &Ui) -> Option<Vec<&'static str>> {
-    crate::meeting::retranscribe::choices_for(ui.settings.transcription.model)
-        .map(|choices| menu_order(&choices))
+/// The languages a run offers.
+fn choices() -> Vec<&'static str> {
+    menu_order(&crate::meeting::retranscribe::choices())
 }
 
 /// Adds the ⋯ menu's items for `meeting`, counting them into `items`.
@@ -74,13 +72,9 @@ pub(super) fn menu_items(
     menu
 }
 
-/// Transcribe again…: a model that takes a language waits for one, starting
-/// at dictation's; any other runs at once.
+/// Transcribe again…: it waits for a language, starting at dictation's.
 fn choose(ui: &mut Ui, id: String) {
-    let Some(choices) = choices(ui) else {
-        start(ui, id, None);
-        return;
-    };
+    let choices = choices();
     let saved = &ui.settings.transcription.language;
     let language = if choices.contains(&saved.as_str()) {
         saved.clone()
@@ -163,16 +157,9 @@ fn progress(p: Paint, meeting: &Meeting, done_ms: u64, total_ms: u64) -> El {
 /// finished meeting's transcript, kept as Previous, or nothing for a failed
 /// meeting, which gets its first transcript and keeps its live chapters.
 fn language_row(ui: &Ui, p: Paint, pending: &Pending, status: Status, layer: &mut Vec<El>) -> El {
-    let choices = choices(ui).unwrap_or_default();
+    let choices = choices();
     let labels: Vec<&'static str> = choices.iter().copied().map(language_name).collect();
-    let model = definition(ui.settings.transcription.model).name.clone();
-    let current = tr_named(
-        "{model} · Language: {language}",
-        &[
-            ("model", model.as_ref()),
-            ("language", language_name(&pending.language)),
-        ],
-    );
+    let current = tr_fill("Language: {}", language_name(&pending.language));
     let open = ui.open == Some(Menu::MeetingAgainLanguage);
     let chosen = choices
         .iter()

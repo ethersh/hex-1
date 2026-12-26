@@ -13,8 +13,8 @@ use serde_json::json;
 use crate::console::{Console, INFERENCE_OPENAI_BASE, RemoteModelApi};
 use crate::dictation::attachment::{CollectedContext, ContextPart};
 use crate::policy::{Lock, Policy};
-use crate::transcription::engine::{Source, Transcribed};
 use crate::transcription::hotwords::Hotwords;
+use crate::transcription::{Source, Transcribed};
 
 pub(crate) mod capture;
 pub(crate) mod custom;
@@ -523,7 +523,6 @@ fn transcribed(started: Instant, text: String) -> Transcribed {
         text,
         // Remote is whole-clip and non-streaming, with its own source
         // so telemetry never attributes this network request to local inference.
-        ocr_prompt: None,
         source: Source::Remote,
         finish_ms: started.elapsed().as_millis() as u64,
         // Remote responses return text only; no language is reported back.

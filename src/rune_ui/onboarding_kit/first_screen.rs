@@ -1,6 +1,5 @@
 //! More on `"Setting up Hex"` than a title and a percentage: the details a
-//! download page owes you, how much is down and that your voice stays on
-//! this computer.
+//! download page owes you, and where your voice goes.
 
 use rune::{El, Icon, TextStyle, Transition, col, icon, row, text};
 use rune_kit::glyphs;
@@ -15,8 +14,8 @@ const WINDOW: [f32; 2] = [980.0, 760.0];
 const NOTE_FROM_BOTTOM: f32 = 40.0;
 
 /// How much of the model is down, beside its percentage: `"190 of 610 MB"`.
-pub(super) fn amount(p: Paint, s: &Onboard, d: Download) -> Option<El> {
-    (!d.done() && d.total > 0 && !failed(s)).then(|| {
+pub(super) fn amount(p: Paint, d: Download) -> Option<El> {
+    (!d.done() && d.total > 0).then(|| {
         let mb = |bytes: u64| (bytes as f64 / 1_000_000.0).round() as u64;
         text(tr_named(
             "{done} of {total} MB",
@@ -31,20 +30,17 @@ pub(super) fn amount(p: Paint, s: &Onboard, d: Download) -> Option<El> {
     })
 }
 
-/// One quiet line at the foot of the window: why there's a download, and
-/// again when Hex asks for the microphone, where it matters most. From the
+/// One quiet line at the foot of the window: where your voice goes,
+/// when Hex asks for the microphone. From the
 /// practice on, where macOS first shows the mic in use, why it stays on.
 pub(super) fn note(p: Paint, s: &Onboard) -> Option<El> {
-    if failed(s) {
-        return None;
-    }
     match s.step() {
-        Step::Pick | Step::Started | Step::Microphone => Some(foot(
+        Step::Microphone => Some(foot(
             "first-note",
             marked(
                 p,
                 &glyphs::LOCK,
-                tr("Hex hears you on this computer. Your voice never leaves it."),
+                tr("Hex sends what you say to Soniox to turn it into text"),
             ),
         )),
         Step::Try | Step::TryHearing | Step::TryHeard | Step::Ready
@@ -107,9 +103,4 @@ fn words(p: Paint, copy: &str) -> El {
         .key("words")
         .font(TextStyle::new(13.0, 420.0).lh(18.0))
         .color(p.muted())
-}
-
-/// A failed download keeps its page to the error and what to do about it.
-fn failed(s: &Onboard) -> bool {
-    s.live.as_ref().is_some_and(|live| live.failed)
 }

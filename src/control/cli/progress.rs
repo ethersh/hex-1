@@ -25,8 +25,3 @@ pub(super) fn clear() {
         let _ = stderr.flush();
     }
 }
-
-/// Bytes as whole megabytes.
-pub(super) fn megabytes(bytes: u64) -> String {
-    format!("{} MB", bytes / 1_000_000)
-}

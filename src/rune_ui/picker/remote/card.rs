@@ -406,7 +406,7 @@ pub(super) fn use_section(ui: &Ui, p: Paint) -> El {
                 "remote-use-dictation",
                 tr("Dictation"),
                 Some(tr(
-                    "Use this remote model for dictation. Turn off to use your local model.",
+                    "Use this remote model for dictation. Turn off to use Soniox.",
                 )),
                 dictation_on,
                 |ui| {
@@ -427,7 +427,7 @@ pub(super) fn use_section(ui: &Ui, p: Paint) -> El {
                 "remote-use-annotate",
                 tr("Annotate"),
                 Some(tr(
-                    "Use this remote model for Annotate voice notes. Turn off to use your local model.",
+                    "Use this remote model for Annotate voice notes. Turn off to use Soniox.",
                 )),
                 use_for.annotate,
                 |ui| {

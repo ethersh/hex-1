@@ -49,7 +49,7 @@ works with an explicit helper command. Remaining work before turnkey third-party
 
 Later, not started. Move local model ownership and inference into an on-demand per-user
 daemon (`hex engine`) coordinated by `engine.lock` and `local-api.json`, serving the
-existing [`/streams`](docs/streams.md) and `/transcriptions` routes while `Hex.app` and
+existing `/transcriptions` route while `Hex.app` and
 external clients share one warm model and one dictation-first queue. On macOS the daemon
 must run with interactive task policy (`ProcessType = Interactive` / `PRIO_DARWIN_PROCESS`),
 because `TASK_BACKGROUND_APPLICATION` clamps Metal and CPU decode threads to E-cores even

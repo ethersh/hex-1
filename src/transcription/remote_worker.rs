@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::transcription::PendingTranscription;
-use crate::transcription::engine::Transcribed;
+use crate::transcription::Transcribed;
 
 use super::remote::{self, RemoteRequest};
 
@@ -216,7 +216,6 @@ impl Drop for RemotePending {
 mod tests {
     use super::*;
     use crate::console::RemoteModel;
-    use crate::transcription::engine::Source;
 
     fn request(marker: f32) -> RemoteRequest {
         RemoteRequest::new(
@@ -238,8 +237,7 @@ mod tests {
         Transcribed {
             model: None,
             text: request.samples[0].to_string(),
-            ocr_prompt: None,
-            source: Source::Offline,
+            source: crate::transcription::Source::Remote,
             finish_ms: 0,
             language: None,
         }

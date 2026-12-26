@@ -10,17 +10,13 @@ impl Feature {
         match self {
             Self::VoiceFilter => "Voice Filter",
             Self::LiveText => "Live text",
-            Self::FasterLiveText => "Faster live text",
             Self::LiveTyping => "Live typing",
             Self::CompositorShortcuts => "Compositor shortcuts",
             Self::TerminalPaste => "Terminal paste",
-            Self::KeyboardModelSwitching => "Switch model with keyboard language",
-            Self::ModelSwitchShortcut => "Model switch shortcut",
             Self::MouseShortcuts => "Mouse shortcuts",
             Self::CancelAnyMode => "Cancel in any mode",
             Self::PauseBrowser => "Also pause the browser",
             Self::ShareShortcut => "Share dictation shortcut with other apps",
-            Self::UnloadIdle => "Free memory when idle",
             Self::KeepMicrophoneOpen => "Keep mic open after dictating",
             Self::KeepOnClipboard => "Keep dictation on clipboard",
             Self::PasteDictationAudio => "Paste dictation audio",
@@ -37,21 +33,14 @@ impl Feature {
             Self::TerminalPasteShortcut => "Terminal paste shortcut",
             Self::SmartSpacing => "Smart spacing",
             Self::SpokenSymbols => "Spoken symbols",
-            Self::PickerSortFilter => "Sort and filter models",
             Self::SidedChords => "Left and right keys",
             Self::TapOrHold => "Tap or hold",
             Self::DoubleTapModifiers => "Double-tap Option, Command, or Globe",
-            Self::BenchmarkDetails => "Model test details",
-            Self::ParakeetUltra => "Parakeet Ultra",
             Self::StandaloneSpecialKeys => "Special keys alone",
             Self::HistoryStats => "Dictation stats",
             Self::HistoryStatsStrip => "Stats on History",
             Self::RecentDictations => "Copy recent dictations",
-            Self::SkipPauses => "Skip long pauses",
             Self::OutputFixes => "Fix results in Output",
-            Self::ModelInPlace => "Use model files where they are",
-            Self::KQuantModels => "Smaller model files",
-            Self::PickerDownloaded => "Downloaded models only",
             Self::SectionKeyAlone => "§ key alone",
             Self::MicrophoneKeyAlone => "Microphone key alone",
             Self::KeepRecordings => "Keep recordings",
@@ -128,7 +117,6 @@ impl Feature {
             Self::SpeakerDiarization => "Speaker diarization",
             Self::SpeakerVoiceNames => "Name voices from call apps",
             Self::HorizonTyping => "Type into Omnissa Horizon",
-            Self::VocabularySpellings => "Misheard as for every model",
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
             Self::ShortcutPicksMode => "Each shortcut picks a mode",
             Self::HistoryActions => "History actions",
@@ -140,7 +128,6 @@ impl Feature {
             Self::MeetingImportCli => "Import audio from the command line",
             Self::Translate => "Translate",
             Self::WindowsProxySignIn => "Sign in to proxies with Windows",
-            Self::LocalOcr => "Read text from screen",
             Self::KeyboardShortcuts => "Keyboard shortcuts",
             Self::RefinedNavigation => "Refined navigation",
             Self::RemoteDictation => "Remote dictation",
@@ -154,9 +141,6 @@ impl Feature {
             Self::LiveText => {
                 "Show your words next to the small recording indicator (Dictation HUD) as you speak, before the text is pasted"
             }
-            Self::FasterLiveText => {
-                "Show live words sooner, and paste text from the same shorter lookahead, at a little more GPU work"
-            }
             Self::CompositorShortcuts => {
                 "On Wayland desktops that offer it, such as Hyprland, the desktop binds the exact keys you record, without a config edit"
             }
@@ -164,12 +148,6 @@ impl Feature {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
             }
             Self::TerminalPaste => "Paste with Ctrl+Shift+V so terminals accept it",
-            Self::KeyboardModelSwitching => {
-                "When you switch keyboard language, Hex switches to the speech model you picked for it"
-            }
-            Self::ModelSwitchShortcut => {
-                "One shortcut swaps dictation to another model and language, and pressing it again swaps back"
-            }
             Self::MouseShortcuts => "Use a mouse button, such as a side button, as a shortcut",
             Self::CancelAnyMode => {
                 "The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap"
@@ -179,9 +157,6 @@ impl Feature {
             }
             Self::ShareShortcut => {
                 "Other apps see your dictation key too, so it can also be push-to-talk in apps like Discord"
-            }
-            Self::UnloadIdle => {
-                "Frees the speech model's memory after a while unused. The next dictation reloads it."
             }
             Self::KeepMicrophoneOpen => {
                 "With Turn off the mic when not dictating on, the microphone stays open for a while after each dictation, so the next one starts at once"
@@ -227,9 +202,6 @@ impl Feature {
             Self::SpokenSymbols => {
                 "Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words"
             }
-            Self::PickerSortFilter => {
-                "Sort the speech model list by size or name and show only models for your language"
-            }
             Self::SidedChords => {
                 "Tell left and right Option, Command, Shift, and Control apart, so Right Command + Right Option doesn't trigger from the left keys"
             }
@@ -238,12 +210,6 @@ impl Feature {
             }
             Self::DoubleTapModifiers => {
                 "In Double-tap mode, tap a shortcut made only of Option, Command, Shift, Control, or Globe, with no letter or number key, twice to dictate"
-            }
-            Self::BenchmarkDetails => {
-                "Show each speech model's error rate, language, and how it was tested, in the model list"
-            }
-            Self::ParakeetUltra => {
-                "Offer Parakeet Ultra, a tuned Parakeet v3 from Moondream, in the speech model list"
             }
             Self::StandaloneSpecialKeys if cfg!(target_os = "windows") => {
                 "Use Insert, Home, End, Page Up, or Page Down as a shortcut by itself"
@@ -260,20 +226,8 @@ impl Feature {
             Self::RecentDictations => {
                 "Copy one of your last five dictations from the menu bar, under Paste Last Dictation"
             }
-            Self::SkipPauses => {
-                "Shorten long pauses before the recording is turned into text, so slow computers paste sooner"
-            }
             Self::OutputFixes => {
                 "Offer Vocabulary and Fix this beside Output's Try result, to correct a wrong result"
-            }
-            Self::ModelInPlace => {
-                "Add a speech model file without copying it, so several accounts can share one file"
-            }
-            Self::KQuantModels => {
-                "Add your own speech model files saved in smaller formats (Q6_K, Q5_K, or Q4_K). They take less space, but Hex hasn't checked them, so accuracy may vary."
-            }
-            Self::PickerDownloaded => {
-                "Show only downloaded speech models in the list, with the space they take"
             }
             Self::SectionKeyAlone => {
                 "Use the key left of 1 on ISO keyboards, § or a dead key such as ^, alone as a shortcut. Hex takes it from every app while it's bound."
@@ -282,7 +236,7 @@ impl Feature {
                 "Use the mic key in F5's spot on Mac laptops as a shortcut. Once set, only Hex gets it."
             }
             Self::KeepRecordings => {
-                "Keep the audio of your dictations in History, so you can turn them into text again with another speech model"
+                "Keep the audio of your dictations in History, so you can turn them into text again"
             }
             Self::Appearance => "Use light or dark for the main window instead of the system's",
             Self::HideMenuBarIcon => {
@@ -512,9 +466,6 @@ impl Feature {
             Self::HistoryActions => {
                 "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes"
             }
-            Self::VocabularySpellings => {
-                "Models that take no vocabulary, like Cohere Transcribe 2, GigaAM and Apple Speech, write your terms in place of their Misheard as spellings"
-            }
             Self::SoundAlikeVocabulary => {
                 "Spell names and split words from your Vocabulary your way when a transcript writes them another way that sounds the same"
             }
@@ -536,9 +487,6 @@ impl Feature {
             Self::Translate => "Translate your speech into another language.",
             Self::WindowsProxySignIn => {
                 "When your network's proxy asks for a sign-in, Hex signs in with your Windows account so model downloads get through."
-            }
-            Self::LocalOcr => {
-                "Read text from the focused window screenshot with local OCR and add it as dictation context"
             }
             Self::KeyboardShortcuts => "List available shortcuts. Requires New settings window.",
             Self::RefinedNavigation => {

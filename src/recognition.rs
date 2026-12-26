@@ -251,7 +251,7 @@ pub fn listen(
     // The Paste Last picker; Labs › Keep cancelled words follows its switch
     // on every pass, so turning it on or off applies without a restart.
     #[cfg(hex_capture)]
-    let mut paste_lab = paste_picker::Lab::new(paste_history, dictation_worker.engine());
+    let mut paste_lab = paste_picker::Lab::new(paste_history);
     let input = DictationAudio::open(
         device_override,
         microphone_revision,
@@ -262,16 +262,12 @@ pub fn listen(
             wake,
         },
         release.press,
-        dictation_worker.engine(),
     )?;
     release = warm_release.reconcile(&input, release);
     #[cfg(hex_capture)]
-    let mut capture_host =
-        crate::capture_host::CaptureHost::start(dictation_worker.engine(), &capture_environment);
+    let mut capture_host = crate::capture_host::CaptureHost::start(&capture_environment);
     #[cfg(hex_capture)]
     let mut capture_shortcut = crate::capture_host::CaptureShortcut::default();
-    let (mut transcription_revision, _) = crate::app_settings::transcription_selection();
-    let mut prev_remote_enabled = crate::app_settings::runtime_enabled();
     let mut personal_host_enabled = crate::personal_commands::host_needed(
         crate::app_settings::custom_transformations_selected(),
     );
@@ -297,12 +293,7 @@ pub fn listen(
             &context.hotword_context(None),
         );
         input.set_hotkey_remote(remote.is_some());
-        let ocr = if remote.is_some() {
-            crate::dictation::ocr_capture::OcrCapture::default()
-        } else {
-            crate::dictation::ocr_capture::OcrCapture::start_for_capture()
-        };
-        dictation_worker.begin_hotkey(remote, ocr);
+        dictation_worker.begin_hotkey(remote);
         let accepted = input.start(capture_boundary(&input, release.press))?;
         if accepted {
             release.begin();
@@ -333,7 +324,6 @@ pub fn listen(
         #[cfg(hex_capture)]
         crate::capture_host::CaptureHost::reconcile(
             &mut capture_host,
-            dictation_worker.engine().as_ref(),
             &capture_environment,
             &input,
         );
@@ -803,22 +793,6 @@ pub fn listen(
         if next_microphone_revision != microphone_revision {
             input.request_selection(next_microphone_revision, microphone.as_deref());
             microphone_revision = next_microphone_revision;
-        }
-        let remote_enabled = crate::app_settings::runtime_enabled();
-        let remote_turned_off = prev_remote_enabled && !remote_enabled;
-        if remote_enabled && !prev_remote_enabled {
-            dictation_worker.park();
-        }
-        prev_remote_enabled = remote_enabled;
-        let (next_revision, selection) = crate::app_settings::transcription_selection();
-        // While remote dictates, keep the local engine parked and remember new selections.
-        if next_revision != transcription_revision || remote_turned_off {
-            if remote_enabled {
-                dictation_worker.set_parked_selection(selection);
-                transcription_revision = next_revision;
-            } else if dictation_worker.reload(selection).is_ok() {
-                transcription_revision = next_revision;
-            }
         }
         let hotkey_capture_suspended = crate::shortcut_pause::tick() || input.is_recovering();
         if hotkeys.suspend_when(hotkey_capture_suspended) {
@@ -2332,7 +2306,6 @@ mod tests {
                 released_at,
                 FinishTail::After(Duration::ZERO),
                 true,
-                false,
                 |clip, salvaged| {
                     submitted.push((clip.duration_ms(), salvaged));
                     Ok(crate::parakeet::DictationJobId::for_test(1))

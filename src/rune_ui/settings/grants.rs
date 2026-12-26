@@ -66,9 +66,7 @@ pub(in crate::rune_ui) fn portal_grant(
         ShortcutTarget::SecondDictation => return None,
         // Only Linux registers it with the desktop's shortcuts portal.
         #[cfg(target_os = "linux")]
-        ShortcutTarget::ModelSwitch => "Model switch shortcut",
         #[cfg(not(target_os = "linux"))]
-        ShortcutTarget::ModelSwitch => return None,
         #[cfg(target_os = "linux")]
         ShortcutTarget::Meeting => "Meeting shortcut",
         #[cfg(not(target_os = "linux"))]

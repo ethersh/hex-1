@@ -49,9 +49,7 @@ pub(super) static LABS_ICON: Icon = Icon {
     body: r#"<path d="M6.25 2.5h3.5M6.75 2.5v4L3.2 12.3a.8.8 0 0 0 .7 1.2h8.2a.8.8 0 0 0 .7-1.2L9.25 6.5v-4M4.8 10h6.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-#[cfg(test)]
-use live_text::live_text_note_for;
-use live_text::{live_text_note, remote_stream_note};
+use live_text::remote_stream_note;
 
 /// The sidebar's panes: Annotate and Capture sit beside each other.
 pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
@@ -664,13 +662,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     }
     let live_text = row(Feature::LiveText, Some(&WAVE));
     rows.push(Row {
-        note: live_text_note(ui),
-        ..live_text
-    });
-    let faster = row(Feature::FasterLiveText, None);
-    rows.push(Row {
         note: remote_stream_note(ui),
-        ..faster
+        ..live_text
     });
     let stop_phrase = row(Feature::StopPhrase, None);
     rows.push(Row {
@@ -702,7 +695,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::RiseAndFallSounds, Some(&VOLUME)));
     // Every OS's dictation can read text from the focused window screenshot
     // locally and add it as context.
-    rows.push(row(Feature::LocalOcr, Some(&BOOK)));
     if caps.meetings {
         rows.push(row(Feature::MeetingShortcut, Some(&KEYBOARD)));
         rows.push(row(Feature::MeetingAudioSource, None));
@@ -753,18 +745,12 @@ fn rows(ui: &Ui) -> Vec<Row> {
         }
     }
     rows.push(row(Feature::VocabularyFiles, Some(&BOOK)));
-    rows.push(row(Feature::VocabularySpellings, None));
     rows.push(row(Feature::SoundAlikeVocabulary, None));
     // macOS's menu-bar menu offers it, right under Speech Model.
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::VocabularyMenu, None));
     }
 
-    if caps.keyboard_model_switching {
-        rows.push(row(Feature::KeyboardModelSwitching, Some(&KEYBOARD)));
-    }
-    // One key swaps the dictation model with the other saved one, and back.
-    rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
     // Every OS's dictation runs limit Auto to the languages General lists.
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
     // Every OS's settings views can draw their rows in the new groups.
@@ -917,11 +903,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // the monitor under the pointer at each screen capture.
         rows.push(row(Feature::AnnotatePointerScreen, None));
     }
-    // Linux's and Windows' engines transcribe a whole clip on the CPU.
-    if caps.os != super::platform::Os::Macos {
-        rows.push(row(Feature::SkipPauses, Some(&TIMER)));
-    }
-    rows.push(row(Feature::UnloadIdle, Some(&TIMER)));
     rows.push(row(Feature::SpokenFormatting, None));
     rows.push(row(Feature::SpokenSymbols, None));
     rows.push(row(Feature::FillerWords, None));
@@ -989,21 +970,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
             ..row(Feature::CursorContext, Some(&BOOK))
         });
     }
-    rows.push(row(Feature::PickerSortFilter, None));
-    rows.push(row(Feature::BenchmarkDetails, None));
-    rows.push(row(Feature::ModelInPlace, None));
-    // Metal has the K-quant kernels; the Vulkan builds embed shaders only for
-    // the catalog's types, so elsewhere these files run on the CPU (#3590).
-    rows.push(Row {
-        note: (caps.os != super::platform::Os::Macos
-            && ui.settings.transcription_device != crate::app_settings::TranscriptionDevice::Cpu)
-            .then(|| {
-            tr("These files run only on the CPU. Set General › Speech engine to CPU to use them.")
-                .to_owned()
-        }),
-        ..row(Feature::KQuantModels, None)
-    });
-    rows.push(row(Feature::PickerDownloaded, None));
     // Windows' SSPI gives the signed-in user's proxy sign-in.
     if caps.os == super::platform::Os::Windows {
         rows.push(row(Feature::WindowsProxySignIn, None));
@@ -1039,20 +1005,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
     if caps.airpods_direct_capture {
         rows.push(row(Feature::AirPodsDirectCapture, Some(&MIC)));
     }
-    let ultra_locked = Feature::ParakeetUltra.managed().is_none()
-        && Feature::ParakeetUltra.off_refusal(&ui.settings).is_some();
-    let ultra = row(Feature::ParakeetUltra, None);
-    // A managed row already says so.
-    rows.push(if ultra.locked || !ultra_locked {
-        ultra
-    } else {
-        Row {
-            locked: true,
-            about: tr("On while it is the dictation model. Choose another model to turn it off.")
-                .into(),
-            ..ultra
-        }
-    });
     if caps.share_shortcut {
         rows.push(row(Feature::ShareShortcut, Some(&KEYBOARD)));
     }
@@ -1129,16 +1081,11 @@ fn flip(ui: &mut Ui, lab: Lab) {
         return;
     }
     let on = !feature.on(&ui.settings);
-    // Parakeet Ultra stays on while it dictates; its card says why.
-    if !on && feature.off_refusal(&ui.settings).is_some() {
-        return;
-    }
     if !on {
         group::keep_open(ui, feature.group());
     }
     ui.update(|settings| feature.set(settings, on));
     match feature {
-        Feature::KeyboardModelSwitching => ui.open = None,
         // The card's duration menu closes when its lab does.
         Feature::KeepMicrophoneOpen => ui.open = None,
         // Its application picker closes with it.
@@ -1177,7 +1124,6 @@ fn flip(ui: &mut Ui, lab: Lab) {
         }
         // Both the featured card and its normal row toggle through `flip`.
         #[cfg(all(target_os = "macos", hex_capture))]
-        Feature::LocalOcr if on => super::screen_recording::request(),
         // Cancel any in-flight Console login or catalog poll when the lab
         // turns off, and close any open Console picker menu.
         Feature::RemoteDictation if !on => {
@@ -1196,20 +1142,6 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         return None;
     }
     match entry.lab {
-        Lab::Feature(Feature::UnloadIdle) => Some(
-            row()
-                .key("unload-after")
-                .gap(8.0)
-                .center_y()
-                .flex_wrap()
-                .child(
-                    text(tr("Unload after"))
-                        .key("label")
-                        .font(controls::DESCRIPTION)
-                        .color(p.muted()),
-                )
-                .child(unload_after(ui, p, layer)),
-        ),
         Lab::Feature(Feature::KeepMicrophoneOpen) => Some(
             row()
                 .key("keep-microphone-open-row")
@@ -1281,9 +1213,6 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         #[cfg(hex_capture)]
         Lab::Feature(Feature::Capture) => Some(super::capture::lab_body(p)),
         #[cfg(all(target_os = "macos", hex_capture))]
-        Lab::Feature(Feature::LocalOcr) => {
-            super::screen_recording::row(ui, p, "local-ocr-screen-recording")
-        }
         _ => None,
     }
 }
@@ -1365,39 +1294,6 @@ fn appearance_theme(ui: &Ui, p: Paint) -> El {
     )
 }
 
-/// How long the model sits unused before it unloads.
-fn unload_after(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-    use crate::app_settings::UNLOAD_IDLE_MINUTES;
-    let labels: Vec<String> = UNLOAD_IDLE_MINUTES
-        .iter()
-        .map(|minutes| tr_fill("{} min", &minutes.to_string()))
-        .collect();
-    let selected = UNLOAD_IDLE_MINUTES
-        .iter()
-        .position(|minutes| *minutes == ui.settings.labs.unload_idle_minutes)
-        .or_else(|| {
-            let default = crate::app_settings::LabsSettings::default().unload_idle_minutes;
-            UNLOAD_IDLE_MINUTES
-                .iter()
-                .position(|minutes| *minutes == default)
-        })
-        .unwrap_or(0);
-    super::general::quiet_select(
-        ui,
-        p,
-        super::Menu::Pick("unload-idle-minutes"),
-        "unload-idle-minutes".to_owned(),
-        tr("Unload after"),
-        labels,
-        selected,
-        |ui, index| {
-            let minutes = UNLOAD_IDLE_MINUTES[index];
-            ui.update(|settings| settings.labs.unload_idle_minutes = minutes);
-        },
-        layer,
-    )
-}
-
 /// How long the microphone stays open after a dictation before it is
 /// released. Five choices no longer fit a segmented control on a half-width
 /// card, so the choice opens in a menu.
@@ -1433,13 +1329,6 @@ fn keep_microphone_open_for(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcription::models::{CustomModelId, TranscriptionModelId};
-
-    fn custom_model() -> TranscriptionModelId {
-        TranscriptionModelId::Custom(
-            CustomModelId::parse("custom-0123456789abcdef").expect("a custom id"),
-        )
-    }
 
     /// Typing in a lab's field saves after a short pause; the save leaves the
     /// field focused with what was typed, trailing space and all.
@@ -1477,54 +1366,6 @@ mod tests {
                 assert!(edit.focused, "{typed:?}: the save keeps focus");
             }
         }
-    }
-
-    /// The Live text card names the catalog's streaming models instead of
-    /// hardcoding them, filtered to the selected language.
-    #[test]
-    fn live_text_says_which_models_show_live_words() {
-        let note = live_text_note_for(TranscriptionModelId::ParakeetV3, "en", false).unwrap();
-        let streaming: Vec<&str> = crate::transcription::models::MODELS
-            .iter()
-            .filter(|model| model.streams && model.available() && model.supports_language("en"))
-            .map(|model| model.name.as_ref())
-            .collect();
-        for name in streaming.iter().take(2) {
-            assert!(note.contains(*name), "{note:?} names {name}");
-        }
-        assert_eq!(
-            live_text_note_for(TranscriptionModelId::ParakeetUnifiedEnglish, "en", false),
-            None
-        );
-    }
-
-    /// With no streaming model for the saved language, the card says so
-    /// without suggesting one that can't run it.
-    #[test]
-    fn live_text_suggests_no_model_for_another_language() {
-        let note = live_text_note_for(TranscriptionModelId::ParakeetV3, "he", false).unwrap();
-        assert_eq!(
-            note,
-            tr("The selected speech model doesn't show live words")
-        );
-    }
-
-    /// An imported model's catalog entry says it can't stream, but its file is
-    /// only checked when it loads, so its card claims nothing.
-    #[test]
-    fn live_text_never_judges_an_imported_model() {
-        assert_eq!(live_text_note_for(custom_model(), "en", false), None);
-        assert_eq!(live_text_note_for(custom_model(), "en", true), None);
-    }
-
-    /// A streaming model on a CPU engine still shows no live words, and the
-    /// card says which setting to change.
-    #[test]
-    fn live_text_says_when_the_cpu_engine_stops_the_words() {
-        let note = live_text_note_for(TranscriptionModelId::ParakeetUnifiedEnglish, "en", true)
-            .expect("a note");
-        assert!(note.contains(tr("Speech engine")), "{note:?}");
-        assert!(note.to_lowercase().contains("gpu"), "{note:?}");
     }
 
     /// Turning off the Remote dictation lab closes its settings dialog.

@@ -35,7 +35,7 @@ const MAX_RECOVERY_ATTEMPTS: u32 = 2;
 
 /// How long finishing pending transcripts waits for the dictation engine
 /// before loading its own model, as a recording without one does.
-const ENGINE_GRACE: Duration = Duration::from_secs(30);
+const STARTUP_GRACE: Duration = Duration::from_secs(30);
 
 /// Finishes, once per launch, the transcripts of meetings Hex quit while
 /// recording or that a crash left unfinished. It waits for the dictation
@@ -78,12 +78,7 @@ impl PendingFinals {
         if self.stopped.swap(false, Ordering::AcqRel) {
             self.checked = false;
         }
-        if self.checked
-            || !enabled
-            || recording
-            || (crate::transcription::engine::TranscriptionEngine::shared().is_none()
-                && self.since.elapsed() < ENGINE_GRACE)
-        {
+        if self.checked || !enabled || recording || self.since.elapsed() < STARTUP_GRACE {
             return;
         }
         self.checked = true;
@@ -191,12 +186,12 @@ pub(super) fn stranded_among(meetings: &[MeetingManifest]) -> Vec<String> {
 
 /// Whether the launch pass could finish this meeting now. Retention only
 /// waits for unfinished meetings while it can: with Meetings off or no
-/// installed model they expire like any other. A reader process (`hex mcp`,
+/// saved API key they expire like any other. A reader process (`hex mcp`,
 /// `hex meetings`) never applied settings, so it mirrors the app's choice
 /// from `settings.json` instead of its in-memory flags.
 pub(super) fn can_recover() -> bool {
     if crate::app_settings::meetings_enabled() {
-        return model_installed(&crate::app_settings::transcription_selection().1);
+        return crate::soniox::key::is_saved();
     }
     if cfg!(test) {
         return false;
@@ -204,12 +199,7 @@ pub(super) fn can_recover() -> bool {
     let Ok(settings) = crate::app_settings::AppSettings::read() else {
         return false;
     };
-    settings.meetings.available() && model_installed(&settings.transcription)
-}
-
-fn model_installed(selection: &crate::transcription::models::TranscriptionSelection) -> bool {
-    crate::transcription::models::validate(selection)
-        .is_ok_and(|model| crate::transcription::models::is_installed(&model, &selection.language))
+    settings.meetings.available() && crate::soniox::key::is_saved()
 }
 
 pub(super) fn wants_recovery(directory: &Path, manifest: &MeetingManifest) -> bool {
@@ -256,10 +246,8 @@ pub(super) fn recover(id: &str) -> Result<Option<MeetingManifest>> {
         return Ok(None);
     }
     let (_, selection) = crate::app_settings::transcription_selection();
-    let model = crate::transcription::models::validate(&selection)?;
-    if !crate::transcription::models::is_installed(&model, &selection.language) {
-        return Err(eyre!("{} is not installed", model.name));
-    }
+    crate::transcription::models::validate(&selection)?;
+    crate::transcription::require_key()?;
     tracing::info!(
         meeting = id,
         status = ?manifest.status,

@@ -43,9 +43,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::{MainThreadMarker, NSAppleEventManager, NSObject, NSString, NSTimer};
 
 use crate::app_settings::AppSettings;
-use crate::desktop::host::{
-    DesktopAction, DesktopListenerSnapshot, DesktopTranscriptionSnapshot, DesktopUpdateStatus,
-};
+use crate::desktop::host::{DesktopAction, DesktopListenerSnapshot, DesktopUpdateStatus};
 use crate::dictation::indicator::DictationIndicatorEvent;
 use crate::macos_rune::status_item::StatusItemAction;
 use crate::meeting::MeetingRequest;
@@ -105,12 +103,9 @@ const REOPEN_APPLICATION: u32 = u32::from_be_bytes(*b"rapp");
 #[derive(Clone, PartialEq)]
 pub(crate) struct Published {
     pub(crate) listener: DesktopListenerSnapshot,
-    pub(crate) transcription: DesktopTranscriptionSnapshot,
     pub(crate) update_status: DesktopUpdateStatus,
     pub(crate) update_notes: Option<crate::desktop::host::UpdateNotes>,
     pub(crate) settings: AppSettings,
-    preparation: crate::transcription::preparation::PreparationStatus,
-    model_menu: Vec<crate::desktop::tray_menu::ModelMenuEntry>,
     /// A dictation records, from the listener's event log; read only by
     /// Labs › Dictate from menu bar's row, so it stays false with that off.
     pub(crate) dictating: bool,
@@ -162,22 +157,6 @@ impl RuntimeHandle {
     }
 
     pub(crate) fn send(&self, request: Request) -> Result<()> {
-        if matches!(
-            &request,
-            Request::ChooseModel { .. }
-                | Request::SelectInstalledModel(_)
-                | Request::UseInstalledSelection(_)
-                | Request::CancelModel
-                | Request::ReloadSettings
-        ) && let Some(mtm) = MainThreadMarker::new()
-            && let Some(source) = crate::keyboard_input_sources::take_change(mtm)
-        {
-            // Deliver a source change not yet pumped before this UI/control
-            // choice, so it cannot later undo the newer manual choice.
-            self.requests
-                .send(Request::InputSourceChanged(source))
-                .map_err(|_| eyre!("Hex's runtime stopped"))?;
-        }
         self.requests
             .send(request)
             .map_err(|_| eyre!("Hex's runtime stopped"))
@@ -347,17 +326,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     // sheet play immediately even before permissions let `recognition` start.
     // Opens no audio output device until a tone actually plays.
     let _ = crate::feedback::preload();
-    // Known before the observer's first report, so launching keeps the saved
-    // model instead of applying the current source's mapping.
-    let initial_input_source = settings
-        .keyboard_model_switching
-        .enabled
-        .then(|| crate::keyboard_input_sources::current(mtm))
-        .flatten();
-    // A file that only awaits its pinned check is here, and macOS runs it as
-    // it is: setup is not what an upgrade needs to reopen, but a missing
-    // permission still is. Remote dictation runs no local model, so setup is ready
-    // without one; the microphone and Accessibility still gate it.
+    // Setup reopens only for a missing permission or API key.
     let setup_ready = runtime::launch_ready(&settings);
     crate::desktop::onboarding::recheck_after_identity_change(&mut settings, setup_ready);
     let onboarding_completed = crate::desktop::onboarding::completion_recorded();
@@ -486,13 +455,11 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         .spawn(move || {
             run_runtime(
                 runtime_settings,
-                initial_input_source,
                 request_receiver,
                 &shared,
                 shutdown,
                 (!setup_ready).then_some(recognition_start),
                 listener_failure,
-                indicator.clone(),
             )
         })?;
     // The first-run tour opens centred at one size; a tiling window manager
@@ -882,7 +849,6 @@ impl Pump {
 
     fn tick(&mut self, indicator: &mut DictationIndicatorUi) {
         if self.shutdown.load(Ordering::Relaxed) {
-            self.runtime_cancel();
             self.window.quit();
             return;
         }
@@ -945,15 +911,6 @@ impl Pump {
                 .as_ref()
                 .is_none_or(|prev| !Arc::ptr_eq(prev, &published))
         {
-            let models_changed = self.last_published.as_ref().is_none_or(|prev| {
-                prev.model_menu != published.model_menu || prev.preparation != published.preparation
-            });
-            if models_changed {
-                crate::macos_rune::status_item::update_transcription(
-                    &published.model_menu,
-                    &published.preparation,
-                );
-            }
             crate::macos_rune::status_item::update_console(&published.settings);
             crate::macos_rune::status_item::update_paste_last(&published.settings);
             crate::macos_rune::status_item::update_software(&published.update_status);
@@ -1006,14 +963,10 @@ impl Pump {
         }
     }
 
-    fn runtime_cancel(&self) {
-        let _ = self.runtime.send(Request::CancelModel);
-    }
-
     fn status_action(&mut self, action: StatusItemAction) {
         match action {
             StatusItemAction::OpenSettings => show(&self.window, Destination::Settings),
-            StatusItemAction::OpenModels => show(&self.window, Destination::Models),
+            StatusItemAction::OpenModels => show(&self.window, Destination::ApiKey),
             // Labs › Vocabulary menu: Settings' Vocabulary sheet, with a
             // term row already focused at its end.
             StatusItemAction::AddVocabularyTerm => {
@@ -1048,16 +1001,10 @@ impl Pump {
                     reply,
                 });
             }
-            StatusItemAction::SelectModel(model) => {
-                let _ = self.runtime.send(Request::SelectInstalledModel(model));
-            }
             // The remote row opens Settings/Models; it never switches the
             // backend on its own.
             StatusItemAction::SelectConsoleModel => {
                 show(&self.window, Destination::RemoteDictation);
-            }
-            StatusItemAction::CancelModelPreparation => {
-                let _ = self.runtime.send(Request::CancelModel);
             }
             StatusItemAction::ToggleAnnotate => {
                 #[cfg(hex_capture)]
@@ -1198,7 +1145,6 @@ impl Pump {
                 crate::macos_rune::status_item::update_pause();
             }
             StatusItemAction::Quit => {
-                self.runtime_cancel();
                 self.window.quit();
             }
         }

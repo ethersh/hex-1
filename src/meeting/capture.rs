@@ -1073,7 +1073,7 @@ impl MicrophoneSource {
             );
         }
         let renegotiate =
-            silence_recovery.take_renegotiation(crate::transcription::engine::dictation_busy());
+            silence_recovery.take_renegotiation(crate::transcription::dictation_busy());
         if !renegotiate && silence_recovery.renegotiation_pending() {
             // A rate change would cut the dictation. The flag stays set and
             // the still-silent stream reopens once dictation is idle.
@@ -1289,7 +1289,7 @@ impl LiveSource for MicrophoneSource {
                 let action = self.silence.observe(
                     &samples,
                     self.call_app_holds_device(),
-                    crate::transcription::engine::dictation_busy,
+                    crate::transcription::dictation_busy,
                 );
                 sink.send_captured(
                     SAMPLE_RATE,

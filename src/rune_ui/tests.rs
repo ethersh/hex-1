@@ -3758,9 +3758,11 @@ fn remote_dialog_progressive_disclosure_stages_and_header_close() {
     assert!(rt.find("remote-use-card").is_none());
     assert!(rt.find("remote-include-screenshot").is_none());
     assert!(rt.find("remote-local-only-note").is_some());
-    assert!(texts(&rt).contains(
-        &"Audio stays on this device until you connect a provider and turn it on.".to_owned()
-    ));
+    assert!(
+        texts(&rt).contains(
+            &"Audio goes to Soniox until you connect a provider and turn it on.".to_owned()
+        )
+    );
     assert_eq!(in_use_count(&rt), 0);
 
     // Unready while enabled: Card 2 stays so the user can switch it off.

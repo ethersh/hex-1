@@ -232,17 +232,3 @@ fn nothing_starts_while_the_lab_is_off() {
         "a late Cancel in the pane is no error"
     );
 }
-
-#[test]
-fn a_language_is_offered_only_by_models_that_take_one() {
-    use crate::transcription::models::{AUTO_LANGUAGE, TranscriptionModelId, language_hint};
-    let whisper = TranscriptionModelId::WhisperLargeV3Turbo;
-    let choices = choices_for(whisper).unwrap();
-    assert!(choices.contains(&"nl"));
-    assert!(choices.contains(&AUTO_LANGUAGE));
-    assert!(language_hint(whisper, "nl").is_some());
-    assert_eq!(language_hint(whisper, AUTO_LANGUAGE), None);
-    // Parakeet v3 hears the language itself and takes no hint.
-    assert_eq!(choices_for(TranscriptionModelId::ParakeetV3), None);
-    assert_eq!(language_hint(TranscriptionModelId::ParakeetV3, "nl"), None);
-}

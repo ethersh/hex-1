@@ -64,16 +64,10 @@ pub(super) fn schema_at(folder: &Path) -> Result<u64, String> {
     }
 }
 
-/// Non-Parakeet recognizers use the conservative punctuated-ASR policy.
-pub(super) fn asr(model: crate::transcription::models::TranscriptionModelId) -> v3::config::Asr {
-    use crate::transcription::models::{ModelRuntime, definition};
-    match &definition(model).runtime {
-        ModelRuntime::AppleSpeech => v3::config::Asr::Apple,
-        ModelRuntime::Gguf(artifact) if artifact.architecture == "parakeet" => {
-            v3::config::Asr::Parakeet
-        }
-        _ => v3::config::Asr::Qwen3,
-    }
+/// Soniox punctuates its own text, so it takes the punctuated-ASR policy.
+#[cfg(not(test))]
+pub(super) fn asr(_model: crate::transcription::models::TranscriptionModelId) -> v3::config::Asr {
+    v3::config::Asr::Qwen3
 }
 
 #[cfg(not(test))]
@@ -140,7 +134,7 @@ impl tagger::Runtime for Runtime {
     }
 
     fn idle(&self) -> Option<Duration> {
-        crate::labs::unload_idle()
+        None
     }
 }
 
@@ -149,7 +143,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn schemas_and_asr_families_select_explicit_policies() {
+    fn schemas_are_read_or_refused() {
         assert_eq!(schema(None).unwrap(), 2);
         assert_eq!(schema(Some("{}")).unwrap(), 2);
         assert_eq!(schema(Some(r#"{"schema_version":2}"#)).unwrap(), 2);
@@ -161,20 +155,6 @@ mod tests {
             "{",
         ] {
             assert!(schema(Some(json)).is_err());
-        }
-        use crate::transcription::models::TranscriptionModelId::*;
-        for (model, family) in [
-            (Qwen3Asr17B, "qwen3"),
-            (ParakeetUnifiedEnglish, "parakeet"),
-            (ParakeetV3, "parakeet"),
-            (Orukeet, "parakeet"),
-            (FluidSpeechPro, "parakeet"),
-            (UnderdogBark3Pro, "parakeet"),
-            (UnderdogBark3Clean, "parakeet"),
-            (Nemotron35Asr, "parakeet"),
-            (AppleSpeech, "apple"),
-        ] {
-            assert_eq!(asr(model).name(), family);
         }
         let scratch = super::super::super::archive::tests::Scratch::new("cleanup-schema");
         std::fs::write(scratch.0.join(runtime::RUNTIME), r#"{"schema_version":3}"#).unwrap();

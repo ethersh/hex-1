@@ -1,12 +1,6 @@
 //! The priority background transcription runs at (meeting chunks, notes,
 //! and chapters), so it never competes with dictation for the CPU.
 
-/// Runs `work` at background priority on the dictation inference thread,
-/// then restores its priority.
-pub(crate) fn at_background_priority<R>(work: impl FnOnce() -> R) -> R {
-    os::at_background_priority(work)
-}
-
 /// Runs the calling thread at background priority for good.
 pub(crate) fn deprioritize_background_thread() {
     os::lower_for_good();
@@ -14,9 +8,19 @@ pub(crate) fn deprioritize_background_thread() {
 
 #[cfg(target_os = "macos")]
 mod os {
-    pub(super) use crate::parakeet::{
-        at_background_priority, deprioritize_background_thread as lower_for_good,
-    };
+    /// Runs the calling thread at utility QoS for background transcription.
+    pub(super) fn lower_for_good() {
+        const QOS_CLASS_UTILITY: u32 = 0x11;
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        // SAFETY: This configures only the calling thread using the public macOS
+        // pthread QoS API. Relative priority zero is valid for this class.
+        let status = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
+        if status != 0 {
+            tracing::warn!(status, "could not lower background transcription QoS");
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

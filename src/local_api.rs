@@ -2,13 +2,13 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use color_eyre::eyre::{Result, WrapErr, bail, eyre};
+use color_eyre::eyre::{Result, WrapErr, bail};
 use serde::Serialize;
 
 use crate::app_settings::AppSettings;
@@ -20,9 +20,7 @@ mod discovery;
 mod http;
 mod meeting_events;
 mod meeting_levels;
-mod model_prepare;
 pub(crate) mod processing;
-mod streams;
 mod text_processing;
 pub(crate) mod timestamps;
 mod transcriptions;
@@ -39,7 +37,6 @@ pub(crate) use discovery::{Discovered, Endpoint, discover, error_code};
 pub use discovery::{ExitWatch, watch_running};
 pub use discovery::{call_control, running_pid};
 use http::*;
-use model_prepare::*;
 pub use processing::Processing;
 pub use timestamps::Timestamps;
 use transcriptions::transcribe_audio;
@@ -75,8 +72,6 @@ const MAX_CONTROL_BYTES: usize = 64 * 1024;
 const MAX_DICTATION_SOURCE_BYTES: usize = 128;
 
 type HealthProvider = Arc<dyn Fn() -> HealthResponse + Send + Sync>;
-type ModelPreparer =
-    Box<dyn FnOnce(Arc<AtomicBool>, Arc<AtomicU64>, Arc<AtomicU8>) -> Result<()> + Send + 'static>;
 
 pub struct LocalApi {
     shutdown: Arc<AtomicBool>,
@@ -112,17 +107,11 @@ struct HttpContext {
     health: HealthProvider,
     events: EventLog,
     auth_limiter: AuthObservationLimiter,
-    model_preparing: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     transcription: crate::transcription::service::TranscriptionServiceHandle,
     developer_control: Option<SyncSender<crate::control::developer_control::DeveloperCall>>,
     control: Option<SyncSender<crate::control::ControlCall>>,
     dictations: dictation::Dictations,
-    streams: Arc<crate::transcription::stream::Streams>,
-    stream_engine: crate::transcription::stream::EngineSource,
-    /// Whether this process can run `/streams`: only the running app holds a
-    /// dictation engine to stream on.
-    serves_streams: bool,
     meeting_events: meeting_events::Source,
     processing: processing::Processing,
     timestamps: timestamps::Timestamps,
@@ -131,8 +120,7 @@ struct HttpContext {
     stream_threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
-/// What an admitted long-lived response (server-sent events, audio, model
-/// preparation, an unbounded remote finish, or a printing stop) does with its
+/// What an admitted long-lived response (server-sent events, audio, an unbounded remote finish, or a printing stop) does with its
 /// connection.
 type Streaming = Box<dyn FnOnce(&mut TcpStream, &HttpContext) + Send>;
 
@@ -188,7 +176,7 @@ struct CapabilitiesResponse {
     service_capture: bool,
     /// `/dictations/{id}/partials` for a start with `"partials": true`.
     dictation_partials: bool,
-    /// `/streams` (`docs/streams.md`).
+    /// `/streams` needed a local model: always false.
     streams: bool,
     /// `process=global` on `/transcriptions` and `/streams/{id}/finish`
     /// (Labs › Process API transcripts).
@@ -214,12 +202,6 @@ pub struct LocalApiOptions {
     /// transcripts). Off, a timed request answers
     /// `403 timestamps-disabled`.
     pub timestamps: Timestamps,
-    /// Where `/streams` finds its engine; the running app's shared engine
-    /// when unset.
-    pub(crate) stream_engine: Option<crate::transcription::stream::EngineSource>,
-    /// A `hex service` process, which has no dictation engine: `/streams`
-    /// answers `503 engine-unavailable` and capabilities say so.
-    pub(crate) without_streams: bool,
 }
 
 impl LocalApi {
@@ -270,10 +252,7 @@ impl LocalApi {
             None,
             Arc::new(current_health),
             events,
-            LocalApiOptions {
-                without_streams: true,
-                ..Default::default()
-            },
+            LocalApiOptions::default(),
             None,
         )
     }
@@ -337,27 +316,16 @@ impl LocalApi {
         let stop_observed = Arc::new(AtomicBool::new(false));
         let worker_stop_observed = stop_observed.clone();
         let unexpected_shutdown = worker_shutdown.clone();
-        // A `hex service` has no dictation engine to stream on.
-        let stream_engine: crate::transcription::stream::EngineSource = match options.stream_engine
-        {
-            _ if options.without_streams => Arc::new(|| Err("engine-unavailable")),
-            Some(source) => source,
-            None => Arc::new(crate::transcription::stream::shared_engine),
-        };
         let http_context = HttpContext {
             token: token.into(),
             health,
             events: worker_events.clone(),
             auth_limiter: AuthObservationLimiter::default(),
-            model_preparing: Arc::new(AtomicBool::new(false)),
             shutdown: worker_shutdown,
             transcription,
             developer_control: options.developer_control,
             control: options.control,
             dictations: dictation::Dictations::new(options.dictation_control),
-            streams: Arc::default(),
-            stream_engine,
-            serves_streams: !options.without_streams,
             meeting_events,
             processing: options.processing,
             timestamps: options.timestamps,
@@ -511,13 +479,7 @@ pub fn run_service(
         drop(stdout);
         api
     } else {
-        LocalApi::start(
-            events,
-            LocalApiOptions {
-                without_streams: true,
-                ..Default::default()
-            },
-        )?
+        LocalApi::start(events, LocalApiOptions::default())?
     };
     while !shutdown.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(100));
@@ -836,25 +798,6 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
                     tracing::debug!(%error, "local API client disconnected");
                 }
             }
-            RequestAction::Prepare { model, selection } => {
-                let started = spawn_streaming(
-                    &context,
-                    stream,
-                    Box::new(move |stream: &mut TcpStream, context: &HttpContext| {
-                        stream_model_prepare(
-                            stream,
-                            model,
-                            selection,
-                            context.model_preparing.clone(),
-                            &context.shutdown,
-                            context.transcription.clone(),
-                        );
-                    }),
-                );
-                if !started {
-                    context.model_preparing.store(false, Ordering::Release);
-                }
-            }
             RequestAction::Transcribe {
                 selection,
                 content_length,
@@ -928,11 +871,6 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
                     spawn_streaming(&context, stream, streaming);
                 }
             }
-            RequestAction::Stream(action) => {
-                if let Some(streaming) = streams::handle(&mut stream, action, &context) {
-                    spawn_streaming(&context, stream, streaming);
-                }
-            }
             RequestAction::MeetingEvents(subscription) => {
                 spawn_streaming(
                     &context,
@@ -1000,13 +938,6 @@ fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction 
     if path == meeting_levels::PATH {
         return meeting_levels::action(&request);
     }
-    if request.method == "POST" && path == "/streams" {
-        return streams::create_action(request);
-    }
-    if let Some((id, action)) = streams::stream_path(path) {
-        let action = action.to_owned();
-        return streams::route(request, id, &action, context);
-    }
     if request.method == "POST" && path == "/dictations" {
         return dictation_start_action(request, context.dictations.available());
     }
@@ -1042,7 +973,7 @@ fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction 
                 partial_transcripts: false,
                 service_capture: context.dictations.available(),
                 dictation_partials: context.dictations.partials_available(),
-                streams: context.serves_streams,
+                streams: false,
                 output_processing: context.processing.available(),
                 developer_control: context.developer_control.is_some(),
                 control: context.control.is_some(),
@@ -1057,33 +988,7 @@ fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction 
             },
             None => HttpResponse::code(503, "vitals-unavailable"),
         },
-        ("GET", "/models") => match model_infos(&request.path) {
-            Ok(models) => HttpResponse::json(200, &models),
-            Err(code) => HttpResponse::code(400, code),
-        },
-        ("POST", path) => {
-            let Some(id) = model_prepare_path(path) else {
-                return RequestAction::Respond(HttpResponse::code(404, "not_found"));
-            };
-            let Ok(id) = id.parse::<crate::transcription::models::TranscriptionModelId>() else {
-                return RequestAction::Respond(HttpResponse::code(404, "unknown-model"));
-            };
-            let model = crate::transcription::models::definition(id);
-            if !model.available() {
-                return RequestAction::Respond(HttpResponse::code(404, "unknown-model"));
-            }
-            let Ok(selection) = installation_selection(&model, &request.path) else {
-                return RequestAction::Respond(HttpResponse::code(400, "unsupported-model"));
-            };
-            if context
-                .model_preparing
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return RequestAction::Respond(HttpResponse::code(409, "prepare-busy"));
-            }
-            return RequestAction::Prepare { model, selection };
-        }
+        ("GET", "/models") => HttpResponse::json(200, &[ModelInfo::current()]),
         _ => HttpResponse::code(404, "not_found"),
     };
     RequestAction::Respond(response)
@@ -1124,9 +1029,8 @@ fn transcription_action(
             return RequestAction::Respond(HttpResponse::code(400, code));
         }
     };
-    let model = crate::transcription::models::definition(selection.model);
-    if !crate::transcription::readiness::is_ready(&model, &selection.language) {
-        return RequestAction::Respond(HttpResponse::code(409, "model-not-ready"));
+    if !crate::soniox::key::is_saved() {
+        return RequestAction::Respond(HttpResponse::code(409, "api-key-missing"));
     }
     let Some(admission) = transcription.admit_audio() else {
         return RequestAction::Respond(HttpResponse::code(429, "queue-full"));
@@ -1398,10 +1302,6 @@ impl AuthObservationLimiter {
 
 enum RequestAction {
     Respond(HttpResponse),
-    Prepare {
-        model: crate::transcription::models::ModelRef,
-        selection: crate::transcription::models::TranscriptionSelection,
-    },
     Transcribe {
         selection: crate::transcription::models::TranscriptionSelection,
         content_length: usize,
@@ -1428,7 +1328,6 @@ enum RequestAction {
         owner_token: String,
         action: DictationAction,
     },
-    Stream(streams::StreamAction),
     MeetingEvents(crate::meeting::finished_events::Subscription),
 }
 
@@ -1442,28 +1341,29 @@ enum DictationAction {
     Heartbeat,
 }
 
-struct PrepareGuard(Arc<AtomicBool>);
-
-impl Drop for PrepareGuard {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelInfo {
     id: String,
-    name: std::borrow::Cow<'static, str>,
+    name: &'static str,
+    /// Whether it can transcribe now: a Soniox API key is saved.
     installed: bool,
-    verified: bool,
-    managed: bool,
-    download_bytes: Option<u64>,
     languages: Vec<&'static str>,
     supports_language_detection: bool,
-    /// `found: owner/name@abcdef1` (another app's download, used where it
-    /// is), `imported`, `hex`, or `download`.
-    source: String,
+}
+
+impl ModelInfo {
+    fn current() -> Self {
+        use crate::transcription::models::{LANGUAGES, TranscriptionModelId};
+        let model = TranscriptionModelId::Soniox;
+        Self {
+            id: model.as_str().into(),
+            name: model.name(),
+            installed: crate::soniox::key::is_saved(),
+            languages: LANGUAGES.iter().map(|(code, _)| *code).collect(),
+            supports_language_detection: true,
+        }
+    }
 }
 
 fn current_health() -> HealthResponse {
@@ -1576,53 +1476,6 @@ mod tests {
         // procwatch reads a process's footprint only on macOS.
         #[cfg(not(target_os = "macos"))]
         assert!(vitals.starts_with("HTTP/1.1 503"));
-        let models = request(document.port, Some(&document.token), "/models");
-        let models: Vec<serde_json::Value> = serde_json::from_str(response_body(&models)).unwrap();
-        assert_eq!(
-            models.len(),
-            crate::transcription::models::MODELS
-                .iter()
-                .filter(|model| model.available())
-                .count()
-        );
-        assert_eq!(models[0]["id"], "parakeet_unified_en");
-        assert!(models[0]["downloadBytes"].is_number());
-        assert_eq!(models[0]["supportsLanguageDetection"], false);
-        let whisper = models
-            .iter()
-            .find(|model| model["id"] == "whisper_large_v3_turbo")
-            .unwrap();
-        assert_eq!(whisper["supportsLanguageDetection"], true);
-        assert!(
-            whisper["languages"]
-                .as_array()
-                .unwrap()
-                .contains(&"auto".into())
-        );
-        assert!(models.iter().all(|model| model["id"] != "apple_speech"));
-        let unknown_model = request_with_method(
-            document.port,
-            Some(&document.token),
-            "POST",
-            "/models/unknown/prepare",
-        );
-        assert!(unknown_model.starts_with("HTTP/1.1 404"));
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(response_body(&unknown_model)).unwrap()["code"],
-            "unknown-model"
-        );
-        let disabled_model = request_with_method(
-            document.port,
-            Some(&document.token),
-            "POST",
-            "/models/apple_speech/prepare?language=en",
-        );
-        assert!(disabled_model.starts_with("HTTP/1.1 404"));
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(response_body(&disabled_model)).unwrap()["code"],
-            "unknown-model"
-        );
-
         api.shutdown();
         assert!(!discovery_path.exists());
         let observations = fs::read_to_string(event_path).unwrap();
@@ -2000,24 +1853,12 @@ mod tests {
     }
 
     #[test]
-    fn model_preparation_rejects_disabled_apple_speech() {
-        let apple = crate::transcription::models::definition(
-            crate::transcription::models::TranscriptionModelId::AppleSpeech,
-        );
-        assert!(
-            installation_selection(&apple, "/models/apple_speech/prepare?language=de").is_err()
-        );
-    }
-
-    #[test]
-    fn model_selection_accepts_auto_only_for_detection_models() {
-        assert!(
-            transcription_selection("/transcriptions?model=whisper_large_v3_turbo&language=auto")
-                .is_ok()
-        );
-        assert!(
-            transcription_selection("/transcriptions?model=parakeet_v2&language=auto").is_err()
-        );
+    fn model_selection_accepts_auto_and_soniox_languages() {
+        for language in ["auto", "en", "ja"] {
+            let path = format!("/transcriptions?model=soniox&language={language}");
+            assert!(transcription_selection(&path).is_ok(), "{language}");
+        }
+        assert!(transcription_selection("/transcriptions?model=soniox&language=xx").is_err());
     }
 
     #[test]
@@ -2205,7 +2046,6 @@ mod tests {
                 host: None,
                 authorization: None,
                 dictation_token: None,
-                stream_token: None,
                 content_type: Some("audio/webm".into()),
                 content_length: Some(10),
                 body_prefix: Vec::new(),
@@ -2226,7 +2066,6 @@ mod tests {
                 host: None,
                 authorization: None,
                 dictation_token: None,
-                stream_token: None,
                 content_type: Some("audio/wav".into()),
                 content_length: Some(MAX_AUDIO_BYTES + 1),
                 body_prefix: Vec::new(),
@@ -2239,141 +2078,6 @@ mod tests {
             panic!("unsafe body size must be rejected before upload");
         };
         assert_eq!(response.status, 413);
-    }
-
-    #[test]
-    fn concurrent_model_preparation_is_rejected_before_streaming() {
-        let directory = temp_directory();
-        let events = EventLog::create(&directory.join("events.ndjson")).unwrap();
-        let preparing = Arc::new(AtomicBool::new(true));
-        let health: HealthProvider = Arc::new(test_health);
-        let (_service, transcription) =
-            crate::transcription::service::TranscriptionService::start().unwrap();
-        let context = HttpContext {
-            token: "test-token".into(),
-            health,
-            events,
-            auth_limiter: AuthObservationLimiter::default(),
-            model_preparing: preparing,
-            shutdown: Arc::new(AtomicBool::new(false)),
-            transcription,
-            developer_control: None,
-            control: None,
-            dictations: dictation::Dictations::new(None),
-            streams: Arc::default(),
-            stream_engine: Arc::new(crate::transcription::stream::shared_engine),
-            serves_streams: true,
-            meeting_events: meeting_events::Source::default(),
-            processing: Processing::default(),
-            timestamps: Timestamps::default(),
-            stream_threads: Mutex::default(),
-        };
-        let action = handle_request(
-            HttpRequest {
-                method: "POST".into(),
-                path: "/models/parakeet_v2/prepare".into(),
-                host: None,
-                authorization: Some("Bearer test-token".into()),
-                dictation_token: None,
-                stream_token: None,
-                content_type: None,
-                content_length: None,
-                body_prefix: Vec::new(),
-            },
-            &context,
-        );
-        let RequestAction::Respond(response) = action else {
-            panic!("busy preparation must return a buffered conflict");
-        };
-        assert_eq!(response.status, 409);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&response.body).unwrap()["code"],
-            "prepare-busy"
-        );
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn model_prepare_stream_orders_progress_and_terminal_success() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let client = thread::spawn(move || {
-            let mut stream = TcpStream::connect(address).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            let mut response = String::new();
-            stream.read_to_string(&mut response).unwrap();
-            response
-        });
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_write_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        let preparing = Arc::new(AtomicBool::new(true));
-        // Each stage outlasts several 100 ms progress polls, so a busy machine
-        // can't skip one.
-        let preparer: ModelPreparer = Box::new(|_, downloaded, stage| {
-            downloaded.store(123, Ordering::Relaxed);
-            thread::sleep(Duration::from_millis(400));
-            crate::transcription::models::ModelPreparationStage::Verifying.store(&stage);
-            thread::sleep(Duration::from_millis(400));
-            crate::transcription::models::ModelPreparationStage::Loading.store(&stage);
-            thread::sleep(Duration::from_millis(400));
-            Ok(())
-        });
-        stream_model_prepare_with(
-            &mut stream,
-            crate::transcription::models::definition(
-                crate::transcription::models::TranscriptionModelId::ParakeetV2,
-            ),
-            preparing.clone(),
-            &AtomicBool::new(false),
-            preparer,
-        );
-        drop(stream);
-        let response = client.join().unwrap();
-        assert!(response.starts_with("HTTP/1.1 200 OK"));
-        let downloading = response.find("\"type\":\"downloading\"").unwrap();
-        let verifying = response.find("\"type\":\"verifying\"").unwrap();
-        let loading = response.find("\"type\":\"loading\"").unwrap();
-        let ok = response.find("\"type\":\"ok\"").unwrap();
-        assert!(downloading < verifying && verifying < loading && loading < ok);
-        assert!(!preparing.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn a_prepare_that_finishes_at_once_still_reports_its_last_stage() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let client = thread::spawn(move || {
-            let mut stream = TcpStream::connect(address).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            let mut response = String::new();
-            stream.read_to_string(&mut response).unwrap();
-            response
-        });
-        let (mut stream, _) = listener.accept().unwrap();
-        let preparer: ModelPreparer = Box::new(|_, _, stage| {
-            crate::transcription::models::ModelPreparationStage::Loading.store(&stage);
-            Ok(())
-        });
-        stream_model_prepare_with(
-            &mut stream,
-            crate::transcription::models::definition(
-                crate::transcription::models::TranscriptionModelId::ParakeetV2,
-            ),
-            Arc::new(AtomicBool::new(true)),
-            &AtomicBool::new(false),
-            preparer,
-        );
-        drop(stream);
-        let response = client.join().unwrap();
-        let loading = response.find("\"type\":\"loading\"").unwrap();
-        let ok = response.find("\"type\":\"ok\"").unwrap();
-        assert!(loading < ok);
     }
 
     #[test]

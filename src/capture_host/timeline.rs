@@ -197,7 +197,7 @@ impl Timeline {
         self.rolling = Some(rolling);
     }
 
-    pub(super) fn roll_words(&mut self, cancel: transcribe_cpp::CancelToken) {
+    pub(super) fn roll_words(&mut self, cancel: crate::capture_host::CancelToken) {
         self.rolling = super::words::rolling::Rolling::start(cancel);
     }
 

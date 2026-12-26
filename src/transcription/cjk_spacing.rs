@@ -7,7 +7,7 @@
 //! word or a number is kept, and so is every space in Korean, which writes
 //! spaces between words.
 
-use crate::transcription::engine::Partial;
+use crate::transcription::Partial;
 
 /// `text` with the spaces Chinese and Japanese do not write removed.
 pub(crate) fn tidy(text: &str) -> String {

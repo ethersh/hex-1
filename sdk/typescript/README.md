@@ -1,5 +1,8 @@
 # HEX TypeScript Client
 
+> This fork of Hex has no `/streams` route and no models to prepare, so the
+> streaming and `models` parts of this SDK work only with upstream Hex.
+
 `@kitlangton/hex` provides local transcription through a native HEX helper, with
 Promise and optional Effect APIs. The host application owns recording, microphone
 permission, settings, and what happens to the resulting text. HEX owns model

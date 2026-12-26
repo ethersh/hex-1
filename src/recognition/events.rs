@@ -77,14 +77,6 @@ pub(super) fn handle_dictation_event(
                 },
             });
         }
-        WorkerEvent::ModelFailed(error) => {
-            tracing::error!(%error, "dictation failed");
-            feedback::play(Tone::Error);
-            events.dictation(DictationPhase::Failed(error.clone()), "")?;
-            indicator.send(DictationIndicatorEvent::Failed {
-                message: Some(error),
-            });
-        }
         WorkerEvent::Pasted {
             kind,
             result: Ok(text),

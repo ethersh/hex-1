@@ -156,7 +156,7 @@ impl super::super::tagger::Runtime for OnnxV2 {
 
     /// Labs › Free memory when idle's time, while that lab is on.
     fn idle(&self) -> Option<std::time::Duration> {
-        crate::labs::unload_idle()
+        None
     }
 }
 

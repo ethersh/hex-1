@@ -28,7 +28,7 @@ use super::{
 use crate::dictation::service::{
     DictationAudioChunk, DictationControl, DictationLevel, PinnedBackend,
 };
-use crate::transcription::engine::Partial;
+use crate::transcription::Partial;
 
 /// A local capture's `/finish` control wait. A remote-pinned capture has no
 /// deadline while its start is still recorded.

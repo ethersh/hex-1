@@ -37,8 +37,6 @@ pub(crate) mod modes;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod neutral_voice;
 mod numbers;
-pub(crate) mod ocr;
-pub(crate) mod ocr_capture;
 mod opening_head;
 pub(crate) mod paste_last;
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -59,6 +57,7 @@ pub(crate) mod sound_alike;
 pub(crate) mod spoken_formatting;
 pub(crate) mod spoken_symbols;
 pub(crate) mod stop_phrase;
+pub(crate) mod stream;
 mod streaming_resampler;
 pub(crate) mod style;
 pub(crate) mod tech_words;
@@ -77,7 +76,8 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler, WindowFunction};
 
 use crate::audio::CaptureInstant;
-use crate::transcription::engine::{LiveStream, Partial, PauseChunks, TranscriptionEngine};
+use crate::soniox::{Stream, StreamOptions};
+use crate::transcription::Partial;
 
 #[cfg(any(target_os = "macos", test))]
 pub use release_tail::ReleaseTail;
@@ -203,7 +203,6 @@ const VOICE_HISTORY_FRAMES: usize = 150;
 /// room costs no false presses and saves missed ones.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub const BOTH_SIDES_WINDOW: Duration = Duration::from_millis(80);
-const MINIMUM_PARAKEET_DURATION: Duration = Duration::from_millis(1500);
 const INITIAL_RECORDING_CAPACITY: Duration = Duration::from_secs(10);
 pub(crate) const PARAKEET_SAMPLE_RATE: u32 = 16_000;
 /// Hard ceiling on one continuous dictation capture (30 minutes / ~115 MB at
@@ -309,10 +308,7 @@ pub struct DictationClip {
     timeline: ClipTimeline,
     source: Option<Box<ClipSource>>,
     /// The live stream fed with this clip's audio during capture, if any.
-    stream: Option<Box<LiveStream>>,
-    /// Background pause-chunk encoder active during capture when no live
-    /// stream ran, if any.
-    pause_chunks: Option<Box<PauseChunks>>,
+    stream: Option<Box<Stream>>,
     /// Keeps background work deferring until the clip is submitted.
     #[cfg(target_os = "macos")]
     capture: Option<crate::audio::recording_environment::CaptureMarker>,
@@ -324,13 +320,8 @@ impl DictationClip {
     }
 
     /// Takes the clip's live stream; finish it with the complete clip.
-    pub fn take_stream(&mut self) -> Option<LiveStream> {
+    pub(crate) fn take_stream(&mut self) -> Option<Stream> {
         self.stream.take().map(|stream| *stream)
-    }
-
-    /// Takes the clip's background pause-chunk encoder, if one ran.
-    pub fn take_pause_chunks(&mut self) -> Option<PauseChunks> {
-        self.pause_chunks.take().map(|chunks| *chunks)
     }
 
     /// Takes the marker that defers background work; hold it until the clip
@@ -360,7 +351,6 @@ impl DictationClip {
             timeline: ClipTimeline::default(),
             source: None,
             stream: None,
-            pause_chunks: None,
             #[cfg(target_os = "macos")]
             capture: None,
         }
@@ -405,32 +395,13 @@ impl DictationClip {
         !released.is_empty() && released.iter().all(|&sample| sample == 0.0)
     }
 
-    /// Whether the clip's live stream showed words while recording.
-    fn live_text_heard_words(&self) -> bool {
-        self.stream
-            .as_ref()
-            .is_some_and(|stream| stream.heard_words())
-    }
-
     /// Whether the capture holds no speech worth transcribing: its loudest
     /// window stays below the fixed threshold with no sustained run over the
-    /// clip's own noise floor, or, once the speech detector is installed, the
-    /// detector finds no speech in it (a key click, the start tone, a noisy
-    /// room, or a microphone turned down too far). A quiet clip that only
-    /// passed the relative path also needs the detector to confirm speech;
-    /// without one, it is discarded as before. A detector's "no speech" is
-    /// overruled when the live stream already showed words (#4084), or when a
-    /// second of the clip is voiced over a raised steady background such as a
-    /// fan (#4284); a stock phrase decoded from such a clip is dropped. Such a
-    /// capture is discarded quietly, with no tone or note; the log has the
-    /// measured level, noise floor, relative threshold, and run length.
-    ///
-    /// With `remote_pinned` (a remote capture's whole-clip, non-streaming
-    /// request), a remote model has no live text to overrule the speech
-    /// detector, so audio that passes the level gate is kept without running
-    /// the detector at all; the model's own transcript is the check, and an
-    /// empty final transcript still ends empty.
-    pub fn is_near_silent_for(&self, remote_pinned: bool) -> bool {
+    /// clip's own noise floor. Such a capture is discarded quietly, with no
+    /// tone or note; the log has the measured level, noise floor, relative
+    /// threshold, and run length. Anything louder is the model's to judge, and
+    /// an empty transcript still ends empty.
+    pub fn is_near_silent(&self) -> bool {
         let gate = LevelGate::measure(self.released());
         let level_dbfs = gate.loudest_dbfs;
         if !gate.passes() {
@@ -463,86 +434,12 @@ impl DictationClip {
             );
             return true;
         }
-        if remote_pinned {
-            tracing::info!(
-                level_dbfs,
-                audio_ms = self.duration_ms(),
-                "kept remote dictation clip after the level gate: its model transcribes the whole clip"
-            );
-            return false;
-        }
-        let released = self.samples.len().saturating_sub(self.tail_samples);
-        let started = std::time::Instant::now();
-        match crate::transcription::speech_detector::contains_speech(&self.samples[..released]) {
-            // The detector can miss a whisper the live stream already heard
-            // as words (#4084). The model's own words over audio that passed
-            // the level gate outweigh its verdict; an empty final transcript
-            // still ends as one.
-            Some(false) if self.live_text_heard_words() => {
-                tracing::info!(
-                    level_dbfs,
-                    speech_threshold = crate::transcription::speech_detector::THRESHOLD,
-                    audio_ms = self.duration_ms(),
-                    vad_ms = started.elapsed().as_millis() as u64,
-                    "kept dictation the speech detector heard no speech in: its live text has words"
-                );
-                false
-            }
-            // Speech a few dB over steady background noise (#4284).
-            Some(false)
-                if crate::transcription::noisy_speech::keeps_clip(
-                    &self.samples[..released],
-                    level_dbfs,
-                    started,
-                ) =>
-            {
-                false
-            }
-            Some(false) => {
-                let peak = self.samples[..released]
-                    .iter()
-                    .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
-                tracing::info!(
-                    level_dbfs,
-                    silence_threshold_dbfs = SILENCE_THRESHOLD_DBFS,
-                    peak_dbfs = 20.0 * peak.max(f32::MIN_POSITIVE).log10(),
-                    speech_threshold = crate::transcription::speech_detector::THRESHOLD,
-                    audio_ms = self.duration_ms(),
-                    vad_ms = started.elapsed().as_millis() as u64,
-                    "discarded dictation without detected speech"
-                );
-                true
-            }
-            Some(true) => {
-                tracing::debug!(
-                    audio_ms = self.duration_ms(),
-                    vad_ms = started.elapsed().as_millis() as u64,
-                    "speech detected in dictation"
-                );
-                false
-            }
-            None if !gate.reaches_fixed_threshold() => {
-                let (noise_floor_dbfs, relative_threshold_dbfs) = gate.logged_levels();
-                tracing::info!(
-                    level_dbfs,
-                    threshold_dbfs = SILENCE_THRESHOLD_DBFS,
-                    noise_floor_dbfs,
-                    relative_threshold_dbfs,
-                    sustained_ms = gate.sustained_ms(),
-                    audio_ms = self.duration_ms(),
-                    "discarded quiet dictation: no speech detector to confirm it"
-                );
-                true
-            }
-            None => false,
-        }
+        false
     }
 
     #[cfg(test)]
     pub fn into_parakeet_samples(self) -> Vec<f32> {
-        let mut samples = self.samples;
-        pad_for_parakeet(&mut samples);
-        samples
+        self.samples
     }
 
     pub fn into_transcription_samples(self) -> Vec<f32> {
@@ -561,21 +458,7 @@ impl DictationClip {
     }
 }
 
-pub(crate) fn pad_for_parakeet(samples: &mut Vec<f32>) {
-    samples.resize(
-        samples
-            .len()
-            .max(samples_for(MINIMUM_PARAKEET_DURATION, PARAKEET_SAMPLE_RATE)),
-        0.0,
-    );
-}
-
-pub fn resample_for_parakeet(samples: &[f32], source_rate: u32) -> Vec<f32> {
-    try_resample_for_parakeet(samples, source_rate)
-        .expect("microphone sample rate must be resampleable")
-}
-
-pub fn try_resample_for_parakeet(samples: &[f32], source_rate: u32) -> Result<Vec<f32>, String> {
+pub fn try_resample(samples: &[f32], source_rate: u32) -> Result<Vec<f32>, String> {
     let mut recording = Recording::try_new(CaptureInstant::ZERO, source_rate)?;
     recording.push(samples);
     Ok(recording.finish(None))
@@ -610,17 +493,11 @@ struct Recording {
     max_chunk_gap: Duration,
     input_buffer: Vec<f32>,
     resampler: Option<Fft<f32>>,
-    stream: Option<LiveStream>,
-    pause_chunks: Option<Box<PauseChunks>>,
+    stream: Option<Stream>,
     /// Clip samples a live stream may hear once a finish begins. The clip is
     /// authoritative; audio fed before the finish can still sit past its end,
     /// which the engine's overfeed tolerance covers.
     feed_limit: Option<usize>,
-    /// This capture already logged why it has no live stream, so the retry
-    /// on every audio chunk never repeats it.
-    stream_refusal_logged: bool,
-    /// When this capture last asked the engine to warm an idle model.
-    prewarm_sent: Option<std::time::Instant>,
     pub(super) limit_reached: bool,
     limit_notified: bool,
     /// Whether this recording's stream should show the live text plate,
@@ -691,10 +568,7 @@ impl Recording {
             input_buffer: Vec::with_capacity(Self::CHUNK_SIZE),
             resampler,
             stream: None,
-            pause_chunks: None,
             feed_limit: None,
-            stream_refusal_logged: false,
-            prewarm_sent: None,
             limit_reached: false,
             limit_notified: false,
             show_live_text: false,
@@ -848,7 +722,7 @@ impl Recording {
         offset.saturating_sub(self.pre_press + ended_at.duration_since(self.started_at))
     }
 
-    /// Hands the stream (or background pause-chunk encoder) every complete
+    /// Hands the stream every complete
     /// block of audio it has not seen, in final-clip coordinates (after the
     /// resampler delay), and never past the clip a finish will keep: the limit
     /// is in those same coordinates.
@@ -863,8 +737,6 @@ impl Recording {
             if fresh.len() >= STREAM_FEED_SAMPLES {
                 stream.feed(fresh);
             }
-        } else if let Some(chunks) = &mut self.pause_chunks {
-            chunks.observe(&recorded[..available]);
         }
     }
 
@@ -1263,62 +1135,25 @@ impl DictationCapture {
         Some(partial)
     }
 
-    /// Opens a live stream for the active recording when the engine's model
-    /// can stream. The stream receives the recording's 16 kHz audio from its
-    /// first sample (pre-roll included) as it arrives, travels with the
-    /// finished clip, and is cancelled with the recording.
-    pub fn begin_stream(&mut self, engine: &TranscriptionEngine) {
+    /// Opens the active recording's stream, once. The stream receives the
+    /// recording's 16 kHz audio from its first sample (pre-roll included) as
+    /// it arrives, travels with the finished clip, and is cancelled with the
+    /// recording.
+    pub(crate) fn begin_stream(&mut self, options: impl FnOnce() -> StreamOptions) {
+        self.begin_stream_with(|| Stream::open(options()));
+    }
+
+    /// [`Self::begin_stream`] with the stream opened by `open`.
+    pub(crate) fn begin_stream_with(&mut self, open: impl FnOnce() -> Stream) {
         let Some(recording) = &mut self.recording else {
             return;
         };
-        // The hold counts, so the clip will reach the model: a model idle
-        // since before a sleep or a long pause warms while the user speaks,
-        // not after they stop (#3718). On macOS ggml lets Metal weights go
-        // after about three minutes idle, so the first dictation after a
-        // break paid over a second to bring them back (#3961). The ask
-        // repeats every few seconds while recording: a discrete GPU can
-        // suspend itself after about 8 s idle and take 2 s to resume, so a
-        // long offline recording keeps it awake until release (#4045). The
-        // engine skips a repeat on a model that ran recently, and a live
-        // stream ignores it.
-        let now = std::time::Instant::now();
-        if crate::transcription::gguf_session::prewarm_due(recording.prewarm_sent, now) {
-            recording.prewarm_sent = Some(now);
-            engine.prewarm();
-        }
-        // A local OCR capture decodes the whole clip with its OCR prompt;
-        // background pause chunks would decode without it.
-        let local_ocr_prompt =
-            crate::labs::local_ocr() && crate::dictation::vocabulary::uses_ocr_prompt();
-        if recording.pause_chunks.is_some()
-            || local_ocr_prompt
-            || recording.stream.as_ref().is_some_and(|stream| {
-                recording.feed_limit.is_some() || !stream.needs_screen_terms()
-            })
-        {
+        if recording.stream.is_some() || recording.feed_limit.is_some() {
             return;
         }
-        recording.stream = None;
-        recording.stream = engine.begin_ignoring_head(recording.head_ignored());
-        // The capture retries the stream on each audio chunk; say once, and
-        // only when it would have shown live words, why there is none.
-        if recording.stream.is_none()
-            && !recording.stream_refusal_logged
-            && (crate::labs::live_text() || crate::dictation::live_text::demanded())
-        {
-            recording.stream_refusal_logged = true;
-            tracing::info!(
-                reason = engine
-                    .stream_refusal()
-                    .unwrap_or("no live stream is available"),
-                "no live stream has opened yet; provisional words show only if one opens later"
-            );
-        }
-        if recording.stream.is_none() {
-            recording.pause_chunks = engine.begin_pause_chunks().map(Box::new);
-        }
-        recording.show_live_text = recording.stream.is_some()
-            && (crate::labs::live_text() || crate::dictation::live_text::board_demanded());
+        recording.stream = Some(open());
+        recording.show_live_text =
+            crate::labs::live_text() || crate::dictation::live_text::board_demanded();
         recording.feed_stream();
     }
 
@@ -1404,7 +1239,6 @@ impl DictationCapture {
         };
 
         let stream = recording.stream.take();
-        let pause_chunks = recording.pause_chunks.take();
         let kept_tail = recording
             .recorded_through
             .and_then(|through| through.checked_duration_since(ended_at))
@@ -1428,7 +1262,6 @@ impl DictationCapture {
             source: None,
             samples,
             stream: stream.map(Box::new),
-            pause_chunks,
             #[cfg(target_os = "macos")]
             capture,
         })
@@ -1469,13 +1302,20 @@ mod tests {
         tone(2.0_f32.sqrt() * 10.0_f32.powf(dbfs / 20.0), samples)
     }
 
+    fn resampled(samples: &[f32], rate: u32) -> Vec<f32> {
+        let mut resampler = StreamingResampler::new(rate).unwrap();
+        let mut output = resampler.push(samples);
+        output.extend(resampler.finish());
+        output
+    }
+
     #[test]
     fn streaming_resampler_matches_whole_buffer_conversion() {
         for rate in [16_000, 44_100, 48_000] {
             let source: Vec<f32> = (0..rate as usize * 3 + 777)
                 .map(|index| (index as f32 * 0.013).sin() * 0.4)
                 .collect();
-            let whole = resample_for_parakeet(&source, rate);
+            let whole = resampled(&source, rate);
             let mut streaming = StreamingResampler::new(rate).unwrap();
             let mut output = Vec::new();
             for block in source.chunks(1_337) {
@@ -1523,11 +1363,11 @@ mod tests {
     fn silence_gate_discards_only_near_silent_captures() {
         let clip = |samples: Vec<f32>| DictationClip::for_test(samples);
 
-        assert!(clip(vec![0.0; 16_000]).is_near_silent_for(false));
-        assert!(clip(Vec::new()).is_near_silent_for(false));
+        assert!(clip(vec![0.0; 16_000]).is_near_silent());
+        assert!(clip(Vec::new()).is_near_silent());
         // A -66 dBFS noise floor and a constant DC offset carry no speech.
-        assert!(clip(tone(0.000_7, 16_000).collect()).is_near_silent_for(false));
-        assert!(clip(vec![0.2; 16_000]).is_near_silent_for(false));
+        assert!(clip(tone(0.000_7, 16_000).collect()).is_near_silent());
+        assert!(clip(vec![0.2; 16_000]).is_near_silent());
 
         // 100 ms of whisper-level (-43 dBFS RMS) audio inside a second of
         // silence is kept.
@@ -1535,16 +1375,16 @@ mod tests {
         quiet_speech.extend(tone(0.01, 1_600));
         quiet_speech.extend(vec![0.0; 6_400]);
         let quiet_speech = clip(quiet_speech);
-        assert!(!quiet_speech.is_near_silent_for(false));
+        assert!(!quiet_speech.is_near_silent());
         assert!((quiet_speech.loudest_window_dbfs() - -43.0).abs() < 0.5);
-        assert!(!clip(tone(0.1, 16_000).collect()).is_near_silent_for(false));
+        assert!(!clip(tone(0.1, 16_000).collect()).is_near_silent());
     }
 
     #[test]
     fn relative_level_gate_keeps_quiet_speech_above_the_noise_floor() {
         // A built-in microphone records real speech around -54 dBFS while
         // the room noise floor sits 18 dB lower. The fixed cutoff alone would
-        // discard it before the speech detector sees it.
+        // discard it.
         let mut samples = noise(-72.0, 16_000);
         samples.extend(speech_at(-54.0, 16_000));
         let clip = DictationClip::for_test(samples);
@@ -1554,36 +1394,10 @@ mod tests {
         assert!(gate.sustained_ms() >= SILENCE_SUSTAINED.as_millis() as u64);
         assert!(clip.loudest_window_dbfs() < SILENCE_THRESHOLD_DBFS);
         assert!((clip.loudest_window_dbfs() - -54.0).abs() < 1.0);
-        {
-            let _detector = crate::transcription::speech_detector::override_for_test(None);
-            assert!(
-                clip.is_near_silent_for(false),
-                "a quiet clip without a detector is discarded"
-            );
-        }
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
         assert!(
-            !clip.is_near_silent_for(false),
-            "the detector confirms the speech"
+            !clip.is_near_silent(),
+            "the model judges anything above the floor"
         );
-    }
-
-    #[test]
-    fn speech_over_steady_noise_is_kept_when_the_detector_misses_it() {
-        // A fan at -27 dBFS with two seconds of speech 5 dB over it (#4284).
-        let mut samples = noise(-27.0, 16_000);
-        samples.extend(noise(-22.0, 32_000));
-        samples.extend(noise(-27.0, 16_000));
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
-        assert!(!DictationClip::for_test(samples).is_near_silent_for(false));
-        // The fan alone, or typing over it, is still discarded.
-        let mut typing = noise(-27.0, 16_000);
-        for _ in 0..20 {
-            typing.extend(noise(-10.0, 640));
-            typing.extend(noise(-27.0, 1_280));
-        }
-        assert!(DictationClip::for_test(typing).is_near_silent_for(false));
-        assert!(DictationClip::for_test(noise(-27.0, 64_000)).is_near_silent_for(false));
     }
 
     #[test]
@@ -1591,11 +1405,11 @@ mod tests {
         // One 30 ms window at -54 dBFS over the same floor is not sustained.
         let mut click = noise(-72.0, 16_320);
         click.extend(speech_at(-54.0, SILENCE_WINDOW_SAMPLES));
-        assert!(DictationClip::for_test(click).is_near_silent_for(false));
+        assert!(DictationClip::for_test(click).is_near_silent());
 
         // A constant -60 dBFS floor alone never moves a window above its own
         // floor, so it stays discarded too.
-        assert!(DictationClip::for_test(noise(-60.0, 32_000)).is_near_silent_for(false));
+        assert!(DictationClip::for_test(noise(-60.0, 32_000)).is_near_silent());
     }
 
     #[test]
@@ -1611,7 +1425,7 @@ mod tests {
         let gate = LevelGate::measure(&samples);
         assert!(gate.sustained_run_windows < LevelGate::sustained_windows_needed());
         assert!(!gate.passes());
-        assert!(DictationClip::for_test(samples).is_near_silent_for(false));
+        assert!(DictationClip::for_test(samples).is_near_silent());
     }
 
     #[test]
@@ -1625,15 +1439,7 @@ mod tests {
 
         assert!(!gate.passes(), "the noise must not count against itself");
         assert!(gate.noise_floor_dbfs.is_some_and(|floor| floor > -70.0));
-        {
-            let _detector = crate::transcription::speech_detector::override_for_test(None);
-            assert!(clip.is_near_silent_for(false));
-        }
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
-        assert!(
-            clip.is_near_silent_for(false),
-            "the level gate discards it first"
-        );
+        assert!(clip.is_near_silent(), "room noise is discarded");
     }
 
     #[test]
@@ -1733,83 +1539,6 @@ mod tests {
         assert_eq!(
             longest_run_windows(&[loud, loud, quiet, quiet, loud, loud, loud], threshold),
             3
-        );
-    }
-
-    #[test]
-    fn speech_detector_discards_loud_captures_without_speech() {
-        let clip = |samples: Vec<f32>| DictationClip::for_test(samples);
-        // A loud clip needs no detector to be transcribed.
-        assert!(!clip(tone(0.1, 16_000).collect()).is_near_silent_for(false));
-        {
-            let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
-            assert!(clip(tone(0.1, 16_000).collect()).is_near_silent_for(false));
-        }
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
-        assert!(!clip(tone(0.1, 16_000).collect()).is_near_silent_for(false));
-        // The level gate runs first: a silent capture never reaches the
-        // detector.
-        assert!(clip(vec![0.0; 16_000]).is_near_silent_for(false));
-    }
-
-    #[test]
-    fn live_text_words_overrule_a_speech_detector_that_heard_none() {
-        use crate::transcription::engine::Command;
-        let (engine, commands) = TranscriptionEngine::for_test();
-        let engine = engine.with_live_text();
-        let with_stream = |samples: Vec<f32>| {
-            let mut clip = DictationClip::for_test(samples);
-            clip.stream = Some(Box::new(engine.begin().unwrap()));
-            let partials = commands
-                .try_iter()
-                .find_map(|command| match command {
-                    Command::Begin { partials, .. } => partials,
-                    _ => None,
-                })
-                .expect("live text gives the stream a slot");
-            (clip, partials)
-        };
-        let said = |tentative: &str| Partial {
-            stable: String::new(),
-            tentative: tentative.into(),
-        };
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
-
-        let (clip, partials) = with_stream(tone(0.1, 16_000).collect());
-        assert!(clip.is_near_silent_for(false), "no live text yet");
-        partials.publish(said(" ."));
-        assert!(
-            clip.is_near_silent_for(false),
-            "punctuation alone is not a word"
-        );
-        partials.publish(said("hello there"));
-        assert!(!clip.is_near_silent_for(false), "the live text heard words");
-        // The engine clears an interrupted stream's text.
-        partials.publish(Partial::default());
-        assert!(clip.is_near_silent_for(false));
-
-        // The level gate still runs first.
-        let (silent, partials) = with_stream(vec![0.0; 16_000]);
-        partials.publish(said("hello"));
-        assert!(silent.is_near_silent_for(false));
-    }
-
-    #[test]
-    fn remote_dictation_keeps_a_clip_the_speech_detector_heard_none_in() {
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
-        let clip = DictationClip::for_test(tone(0.1, 16_000).collect());
-        assert!(
-            clip.is_near_silent_for(false),
-            "a local dictation stays discarded"
-        );
-        assert!(
-            !clip.is_near_silent_for(true),
-            "a remote model transcribes the whole clip"
-        );
-        let silent = DictationClip::for_test(vec![0.0; 16_000]);
-        assert!(
-            silent.is_near_silent_for(true),
-            "the level gate still runs first for remote"
         );
     }
 
@@ -2107,7 +1836,7 @@ mod tests {
         // meanwhile is audio the clip trims, so the stream must not hear it:
         // the engine refuses a stream fed well past the clip and transcribes
         // the whole clip instead.
-        let (engine, commands) = TranscriptionEngine::for_test();
+        let (stream, probe) = Stream::for_test();
         let origin = capture_time();
         let mut capture = DictationCapture::new(16_000);
         capture.ingest(&vec![0.0; 16_000], origin);
@@ -2119,7 +1848,7 @@ mod tests {
             capture.ingest(&tone(0.3, 320).collect::<Vec<_>>(), through);
         }
         assert!(capture.become_intentional(origin + MINIMUM_HOLD_DURATION));
-        capture.begin_stream(&engine);
+        capture.begin_stream_with(|| stream);
         // The finish begins here, as the audio owner's does.
         capture.limit_stream_to(released, POST_RELEASE_TAIL);
         let stop_tone = Duration::from_millis(428);
@@ -2143,8 +1872,8 @@ mod tests {
             panic!("expected transcription")
         };
         assert_eq!(clip.duration_ms(), 1_650);
-        let (fed, begun, _) = stream_traffic(&commands);
-        assert_eq!(begun, 1);
+        let fed = probe.heard();
+        assert!(!fed.is_empty());
         assert!(
             fed.len() <= clip.samples.len(),
             "the stream heard {} samples but the clip keeps {}",
@@ -2263,7 +1992,7 @@ mod tests {
 
     #[test]
     fn a_short_release_tail_never_feeds_the_stream_past_the_clip() {
-        let (engine, commands) = TranscriptionEngine::for_test();
+        let (stream, probe) = Stream::for_test();
         let origin = capture_time();
         let released = origin + Duration::from_secs(1);
         let mut capture = DictationCapture::new(16_000);
@@ -2276,7 +2005,7 @@ mod tests {
             capture.ingest(&samples, origin + Duration::from_millis(chunk * 20));
         }
         assert!(capture.become_intentional(origin + MINIMUM_HOLD_DURATION));
-        capture.begin_stream(&engine);
+        capture.begin_stream_with(|| stream);
         capture.limit_stream_to(released, POST_RELEASE_TAIL);
         // A whole 200 ms callback arrives at once. The stream must stop
         // at the shortest possible tail even before the decision is made.
@@ -2288,8 +2017,8 @@ mod tests {
         let Finish::Transcribe(clip) = capture.finish_with_tail(released, tail) else {
             panic!("expected transcription");
         };
-        let (fed, begun, _) = stream_traffic(&commands);
-        assert_eq!(begun, 1);
+        let fed = probe.heard();
+        assert!(!fed.is_empty());
         assert!(fed.len() <= clip.samples.len());
         assert_eq!(clip.duration_ms(), 1_490);
     }
@@ -2485,7 +2214,7 @@ mod tests {
             panic!("expected transcription")
         };
         assert_eq!(clip.duration_ms(), 1_200);
-        assert!(clip.is_near_silent_for(false));
+        assert!(clip.is_near_silent());
     }
 
     #[test]
@@ -2580,7 +2309,7 @@ mod tests {
     }
 
     #[test]
-    fn intentional_hold_includes_pre_roll_and_parakeet_padding() {
+    fn intentional_hold_includes_pre_roll() {
         let mut capture = DictationCapture::new(16_000);
         capture.keep_warm(&vec![0.25; 16_000]);
         let start = capture_time();
@@ -2591,7 +2320,7 @@ mod tests {
         };
         assert_eq!(clip.duration_ms(), 950);
         let samples = clip.into_parakeet_samples();
-        assert_eq!(samples.len(), 24_000);
+        assert_eq!(samples.len(), 15_200);
         assert_eq!(samples[0], 0.25);
         assert!(samples.contains(&0.5));
     }
@@ -2646,23 +2375,6 @@ mod tests {
             .collect()
     }
 
-    /// Audio handed to streams, in order, and the streams cancelled.
-    fn stream_traffic(
-        commands: &std::sync::mpsc::Receiver<crate::transcription::engine::Command>,
-    ) -> (Vec<f32>, usize, usize) {
-        use crate::transcription::engine::Command;
-        let (mut fed, mut begun, mut cancelled) = (Vec::new(), 0, 0);
-        for command in commands.try_iter() {
-            match command {
-                Command::Begin { .. } => begun += 1,
-                Command::Feed { samples, .. } => fed.extend(samples),
-                Command::Cancel { .. } => cancelled += 1,
-                _ => {}
-            }
-        }
-        (fed, begun, cancelled)
-    }
-
     #[test]
     fn resampled_clips_keep_the_last_word_through_a_delayed_release() {
         for sample_rate in [44_100, 48_000] {
@@ -2672,16 +2384,16 @@ mod tests {
             let released_ms = audio.len() as u64 * 1_000 / u64::from(sample_rate) - 300;
             let kept_ms = released_ms + POST_RELEASE_TAIL.as_millis() as u64;
             let kept = kept_ms as usize * sample_rate as usize / 1_000;
-            let expected = resample_for_parakeet(&audio[..kept], sample_rate);
+            let expected = resampled(&audio[..kept], sample_rate);
             let mut clips = Vec::new();
             for streamed in [false, true] {
-                let (engine, commands) = TranscriptionEngine::for_test();
+                let (stream, probe) = Stream::for_test();
                 let mut capture = DictationCapture::new(sample_rate);
                 let start = capture_time();
                 capture.start(start);
                 assert!(capture.become_intentional(start + MINIMUM_HOLD_DURATION));
                 if streamed {
-                    capture.begin_stream(&engine);
+                    capture.begin_stream_with(|| stream);
                 }
                 let mut through = start;
                 for chunk in audio.chunks(sample_rate as usize / 100) {
@@ -2696,9 +2408,8 @@ mod tests {
                 };
                 let stream = clip.take_stream();
                 assert_eq!(stream.is_some(), streamed);
-                let (fed, begun, cancelled) = stream_traffic(&commands);
+                let fed = probe.heard();
                 drop(stream);
-                assert_eq!((begun, cancelled), (usize::from(streamed), 0));
                 // The stream saw exactly the clip's audio, in order, plus at
                 // most the audio captured after the release's tail.
                 let shared = fed.len().min(clip.samples.len());
@@ -2727,60 +2438,47 @@ mod tests {
 
     #[test]
     fn a_stream_starts_with_the_backlog_and_feeds_in_blocks() {
-        let (engine, commands) = TranscriptionEngine::for_test();
+        let (stream, probe) = Stream::for_test();
         let mut capture = DictationCapture::new(16_000);
         capture.keep_warm(&vec![0.25; 16_000]);
         let start = capture_time();
         capture.start(start);
         assert!(!capture.is_streaming());
         // Toggle and Linux open the stream before the hold threshold.
-        capture.begin_stream(&engine);
-        capture.begin_stream(&engine);
+        capture.begin_stream_with(|| stream);
+        capture.begin_stream_with(|| panic!("a recording opens one stream"));
         assert!(capture.is_streaming());
-        let (fed, begun, _) = stream_traffic(&commands);
-        assert_eq!(begun, 1, "a recording opens one stream");
-        assert_eq!(fed.len(), 7_200, "the 450 ms pre-roll is fed at once");
-        capture.ingest(&[0.5; 1_600], start + Duration::from_millis(100));
-        assert!(
-            stream_traffic(&commands).0.is_empty(),
-            "100 ms waits for a block"
+        assert_eq!(
+            probe.heard().len(),
+            7_200,
+            "the 450 ms pre-roll is fed at once"
         );
+        capture.ingest(&[0.5; 1_600], start + Duration::from_millis(100));
+        assert!(probe.heard().is_empty(), "100 ms waits for a block");
         capture.ingest(&[0.5; 1_600], start + Duration::from_millis(200));
-        assert_eq!(stream_traffic(&commands).0.len(), 3_200);
+        assert_eq!(probe.heard().len(), 3_200);
     }
 
     #[test]
     fn live_text_follows_the_recording_and_never_outlives_it() {
-        use crate::transcription::engine::Command;
         let said = |stable: &str| Partial {
             stable: stable.into(),
             tentative: String::new(),
         };
-        let begun = |commands: &std::sync::mpsc::Receiver<Command>| {
-            commands
-                .try_iter()
-                .find_map(|command| match command {
-                    Command::Begin { partials, .. } => partials,
-                    _ => None,
-                })
-                .expect("live text gives the stream a slot")
-        };
-        let (engine, commands) = TranscriptionEngine::for_test();
-        let engine = engine.with_live_text();
+        let (stream, first) = Stream::for_test();
         let start = capture_time();
         let mut capture = DictationCapture::new(16_000);
         assert_eq!(capture.take_partial(), None, "no recording, no text");
         capture.start(start);
         assert!(capture.become_intentional(start + MINIMUM_HOLD_DURATION));
-        capture.begin_stream(&engine);
-        let first = begun(&commands);
+        capture.begin_stream_with(|| stream);
         capture.ingest(&[0.5; 16_000], start + Duration::from_secs(1));
         assert_eq!(
             capture.take_partial(),
             None,
             "nothing until the model publishes"
         );
-        first.publish(said("so the plan"));
+        first.partials.publish(said("so the plan"));
         assert_eq!(capture.take_partial(), Some(said("so the plan")));
         assert_eq!(capture.take_partial(), None);
 
@@ -2789,22 +2487,22 @@ mod tests {
         let Finish::Transcribe(mut clip) = capture.finish(start + Duration::from_secs(1)) else {
             panic!("expected transcription")
         };
-        first.publish(say_more());
+        first.partials.publish(say_more());
         assert_eq!(capture.take_partial(), None);
 
         // The next capture starts empty and shows only its own text.
         capture.start(start + Duration::from_secs(2));
         assert!(capture.become_intentional(start + Duration::from_secs(3)));
-        capture.begin_stream(&engine);
-        let second = begun(&commands);
+        let (stream, second) = Stream::for_test();
+        capture.begin_stream_with(|| stream);
         assert_eq!(capture.take_partial(), None, "no text carried over");
-        first.publish(said("stale"));
+        first.partials.publish(said("stale"));
         assert_eq!(capture.take_partial(), None);
-        second.publish(said("next"));
+        second.partials.publish(said("next"));
         assert_eq!(capture.take_partial(), Some(said("next")));
 
         // A cancelled recording (a lost microphone) drops its text.
-        second.publish(said("next one"));
+        second.partials.publish(said("next one"));
         capture.cancel();
         assert_eq!(capture.take_partial(), None);
         drop(clip.take_stream());
@@ -2819,21 +2517,12 @@ mod tests {
 
     #[test]
     fn the_plate_follows_the_decision_made_when_the_stream_opened() {
-        use crate::transcription::engine::Command;
-        let (engine, commands) = TranscriptionEngine::for_test();
-        let engine = engine.with_live_text();
+        let (stream, probe) = Stream::for_test();
         let start = capture_time();
         let mut capture = DictationCapture::new(16_000);
         capture.start(start);
         assert!(capture.become_intentional(start + MINIMUM_HOLD_DURATION));
-        capture.begin_stream(&engine);
-        let partials = commands
-            .try_iter()
-            .find_map(|command| match command {
-                Command::Begin { partials, .. } => partials,
-                _ => None,
-            })
-            .expect("a stream");
+        capture.begin_stream_with(|| stream);
         capture.ingest(&[0.5; 16_000], start + Duration::from_secs(1));
         // The decision is the recording's, captured when the stream opened;
         // a later toggle never re-decides it.
@@ -2842,7 +2531,7 @@ mod tests {
             .as_mut()
             .expect("recording")
             .show_live_text = false;
-        partials.publish(Partial {
+        probe.partials.publish(Partial {
             stable: "hello".into(),
             tentative: String::new(),
         });
@@ -2862,194 +2551,31 @@ mod tests {
     }
 
     #[test]
-    fn short_taps_cancellation_and_unstreamable_models_end_the_stream() {
-        let (engine, commands) = TranscriptionEngine::for_test();
+    fn short_taps_and_cancellation_end_the_stream() {
         let start = capture_time();
+        let (stream, probe) = Stream::for_test();
         let mut short = DictationCapture::new(16_000);
         short.start(start);
-        short.begin_stream(&engine);
+        short.begin_stream_with(|| stream);
         short.ingest(&[0.5; 1_600], start + Duration::from_millis(100));
         assert!(matches!(
             short.finish(start + Duration::from_millis(100)),
             Finish::Discard
         ));
-        assert_eq!(stream_traffic(&commands).2, 1, "a short tap cancels");
+        assert!(probe.cancelled(), "a short tap cancels");
 
+        let (stream, probe) = Stream::for_test();
         let mut cancelled = DictationCapture::new(16_000);
         cancelled.start(start);
         assert!(cancelled.become_intentional(start + MINIMUM_HOLD_DURATION));
-        cancelled.begin_stream(&engine);
+        cancelled.begin_stream_with(|| stream);
         cancelled.ingest(&[0.5; 16_000], start + Duration::from_secs(1));
         cancelled.cancel();
         assert!(!cancelled.is_streaming());
-        let (_, _, cancels) = stream_traffic(&commands);
-        assert_eq!(cancels, 1, "a cancelled recording cancels its stream");
-
-        let (offline, commands) = TranscriptionEngine::for_test_without_streaming();
-        let mut capture = DictationCapture::new(16_000);
-        capture.start(start);
-        capture.begin_stream(&offline);
-        assert!(!capture.is_streaming());
-        capture.ingest(&[0.5; 16_000], start + Duration::from_secs(1));
-        let Finish::Transcribe(mut clip) = capture.finish(start + Duration::from_secs(1)) else {
-            panic!("expected transcription")
-        };
-        assert!(clip.take_stream().is_none());
-        assert!(clip.take_pause_chunks().is_none());
-        assert!(commands.try_iter().next().is_none());
-    }
-
-    #[test]
-    fn each_counted_capture_warms_the_model_once_before_its_audio() {
-        use crate::transcription::engine::Command;
-        use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
-
-        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
-            TranscriptionSelection {
-                model: TranscriptionModelId::ParakeetUnifiedEnglish,
-                language: "en".into(),
-            },
-            true,
-        );
-        let engine = engine.with_prewarm();
-        let start = capture_time();
-        let mut capture = DictationCapture::new(16_000);
-        for round in 0..2 {
-            let started = start + Duration::from_secs(10 * round);
-            capture.start(started);
-            assert!(capture.become_intentional(started + MINIMUM_HOLD_DURATION));
-            capture.begin_stream(&engine);
-            capture.ingest(&[0.1; 1_600], started + Duration::from_millis(500));
-            capture.begin_stream(&engine);
-            let queued: Vec<_> = commands.try_iter().collect();
-            assert!(
-                matches!(queued.as_slice(), [Command::Prewarm]),
-                "one warm-up per capture, before any audio"
-            );
-            capture.cancel();
-            let _ = commands.try_iter().count();
-        }
-    }
-
-    #[test]
-    fn unified_english_without_live_text_uses_pause_chunks_only_for_long_captures() {
-        use crate::transcription::engine::Command;
-        use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
-        use crate::transcription::pause_segmenter::tests::utterance;
-
-        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
-            TranscriptionSelection {
-                model: TranscriptionModelId::ParakeetUnifiedEnglish,
-                language: "en".into(),
-            },
-            true,
-        );
-        let start = capture_time();
-
-        // Short capture (~6 s): PauseChunks attaches, sends ZERO commands,
-        // and clip finishes on the single-clip path.
-        let mut capture = DictationCapture::new(16_000);
-        capture.start(start);
-        assert!(capture.become_intentional(start + MINIMUM_HOLD_DURATION));
-        capture.begin_stream(&engine);
-        assert!(!capture.is_streaming());
-        let short_audio = utterance(&[(3_000, 600), (2_500, 0)], -70.0);
-        let mut through = start;
-        for chunk in short_audio.chunks(1_600) {
-            through = through + Duration::from_millis(100);
-            capture.ingest(chunk, through);
-        }
         assert!(
-            commands.try_iter().next().is_none(),
-            "short dictation must send zero commands before release"
+            probe.cancelled(),
+            "a cancelled recording cancels its stream"
         );
-        let Finish::Transcribe(mut clip) = capture.finish(through) else {
-            panic!("expected transcription")
-        };
-        assert!(clip.take_stream().is_none());
-        let short_chunks = clip.take_pause_chunks().expect("pause chunks handle");
-        assert_eq!(short_chunks.submitted_chunks(), 0);
-        drop(short_chunks);
-        assert!(
-            commands.try_iter().next().is_none(),
-            "dropping unused pause chunks sends no CancelChunks"
-        );
-
-        // Medium capture (~7.5 s with an 800 ms pause after 5.2 s): seals 1
-        // chunk while held rather than waiting for key-up.
-        let med_start = through + Duration::from_secs(1);
-        capture.start(med_start);
-        assert!(capture.become_intentional(med_start + MINIMUM_HOLD_DURATION));
-        capture.begin_stream(&engine);
-        let med_audio = utterance(&[(5_200, 800), (1_500, 0)], -70.0);
-        let mut through = med_start;
-        for chunk in med_audio.chunks(1_600) {
-            through = through + Duration::from_millis(100);
-            capture.ingest(chunk, through);
-        }
-        let queued: Vec<_> = commands.try_iter().collect();
-        assert_eq!(queued.len(), 1);
-        assert!(matches!(queued[0], Command::PreEncodeChunk(_)));
-
-        // Cancelling aborts and notifies the engine cleanly.
-        capture.cancel();
-        assert!(matches!(
-            commands.try_recv(),
-            Ok(Command::CancelChunks { .. })
-        ));
-    }
-
-    #[test]
-    fn early_live_stream_reopens_from_sample_zero_when_screen_terms_land() {
-        use crate::transcription::engine::Command;
-        use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
-
-        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
-        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
-            TranscriptionSelection {
-                model: TranscriptionModelId::ParakeetUnifiedEnglish,
-                language: "en".into(),
-            },
-            true,
-        );
-        let engine = engine.with_live_text();
-        let start = capture_time();
-        let mut capture = DictationCapture::new(16_000);
-        capture.start(start);
-        assert!(capture.become_intentional(start + MINIMUM_HOLD_DURATION));
-        capture.ingest(&vec![0.1; 3_200], start + Duration::from_millis(200));
-        capture.begin_stream(&engine);
-
-        // Screen read lands 200 ms into hold, before any partial or 1 s cutoff.
-        crate::dictation::screen_vocabulary::set_live_for_test(&["Qdrant", "OpenCode"]);
-        capture.ingest(&vec![0.2; 3_200], start + Duration::from_millis(400));
-        capture.begin_stream(&engine);
-
-        let Finish::Transcribe(mut clip) = capture.finish(start + Duration::from_millis(400))
-        else {
-            panic!("expected transcription");
-        };
-        let stream = clip.take_stream().expect("reopened stream");
-        assert_eq!(stream.heard_screen_terms(), ["Qdrant", "OpenCode"]);
-        assert_eq!(stream.fed(), 6_400);
-
-        let events: Vec<_> = commands.try_iter().collect();
-        assert!(
-            events
-                .iter()
-                .any(|cmd| matches!(cmd, Command::Cancel { stream: 1 })),
-            "empty first stream should be cancelled"
-        );
-        assert!(
-            events.iter().any(|cmd| matches!(
-                cmd,
-                Command::Begin { stream: 2, screen_terms, .. }
-                    if screen_terms == &["Qdrant", "OpenCode"]
-            )),
-            "second stream should open with screen terms"
-        );
-        drop(stream);
-        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
     }
 
     #[test]

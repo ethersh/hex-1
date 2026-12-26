@@ -174,8 +174,6 @@ pub(crate) struct Onboard {
     /// A story that plays the whole first run by itself: it presses
     /// the Launch Room's row, and its scripted player ends the game.
     pub(crate) autoplay: bool,
-    /// The real download as the first run shows it.
-    pub(crate) replay: replay::Replay,
     /// Where Hex lives once onboarding closes, under `"Hex is ready"`.
     pub(crate) home: super::landing::Home,
     /// `"Watch another one"` on `"Almost ready"`.
@@ -215,8 +213,8 @@ impl Rehearsal {
         (0.0..ANSWER_TRY.release).contains(&t)
     }
 
-    fn partial(&self, now: f64) -> Option<crate::transcription::engine::Partial> {
-        (self.streams && self.held(now)).then(|| crate::transcription::engine::Partial {
+    fn partial(&self, now: f64) -> Option<crate::transcription::Partial> {
+        (self.streams && self.held(now)).then(|| crate::transcription::Partial {
             stable: ANSWER_TRY.partial(self.elapsed(now)).to_owned(),
             tentative: String::new(),
         })
@@ -294,7 +292,6 @@ impl Onboard {
             taps: 0,
             toggle: false,
             autoplay: false,
-            replay: replay::Replay::default(),
             home: super::landing::Home::MenuBar,
             sketches: super::sketches::Sketches::default(),
         }
@@ -449,16 +446,6 @@ impl Onboard {
     /// The real first run's next beat is due now.
     pub(crate) fn move_on(&mut self) {
         self.manual_override = true;
-        self.auto_due_at = Some(self.now);
-    }
-
-    /// Back to the download page, where the real first run shows its model
-    /// step.
-    pub(crate) fn back_to_download(&mut self) {
-        self.manual_override = true;
-        self.sfx.clear();
-        self.practice.focused = false;
-        self.beat = Beat::Started;
         self.auto_due_at = Some(self.now);
     }
 
@@ -819,7 +806,7 @@ pub(super) fn first_run_next(s: &mut Onboard, now: f64) -> Option<f64> {
         Step::Accessibility if s.live.as_ref().is_some_and(|live| !live.granted_for(now)) => {
             Some(WAIT)
         }
-        // The real first run's model step holds the download page.
+        // The real first run holds its first page for the API key.
         Step::Pick | Step::Started if s.live.as_ref().is_some_and(super::live::Live::holds) => {
             Some(WAIT)
         }
@@ -1656,14 +1643,6 @@ mod tests {
         }
         assert!(s.typing_from().is_some());
         assert!(s.beat.active_take_from().is_some());
-
-        // Jumping to Download drops demo clocks and take_from.
-        s.now = 14.0;
-        s.back_to_download();
-        assert_eq!(s.step(), Step::Started);
-        assert!(s.demo().is_none());
-        assert!(s.typing_from().is_none());
-        assert!(s.beat.active_take_from().is_none());
 
         // Jumping to Practice gives a clean Try beat with no leaked demo take.
         s.now = 15.0;

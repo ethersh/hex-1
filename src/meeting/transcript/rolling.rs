@@ -368,7 +368,7 @@ pub(super) fn run_rolling(
         if !worker.pending.is_empty()
             && !worker.model_failed
             && !crate::desktop::process_exit::quitting()
-            && !crate::transcription::engine::dictation_busy()
+            && !crate::transcription::dictation_busy()
             && worker.step_next(Instant::now())
         {
             continue;

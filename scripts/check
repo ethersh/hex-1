@@ -41,7 +41,7 @@ python3 scripts/check-nix-git-pins.py || exit 14
 
 if [[ $# -eq 0 ]]; then
     stage "clippy"
-    cargo clippy --locked "${packages[@]}" --all-targets --features onnx-benchmark -- -D warnings || exit 11
+    cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings || exit 11
 fi
 
 export HEX_NO_AUDIO=1

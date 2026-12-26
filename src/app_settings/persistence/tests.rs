@@ -153,44 +153,6 @@ fn new_settings_window_reads_its_first_keys() {
 }
 
 #[test]
-fn an_old_lab_key_beside_its_new_name_keeps_every_lab() {
-    let file = SettingsFile::new(
-        br#"{"labs":{"cohere_spellings":false,"vocabulary_spellings":true,"live_text":true}}"#,
-    );
-    let (settings, issue) = AppSettings::load_checked_from(&file.path).unwrap();
-    assert!(issue.is_none());
-    assert!(settings.labs.vocabulary_spellings, "the current key wins");
-    assert!(
-        settings.labs.live_text,
-        "other labs keep their saved values"
-    );
-    let mut changed = settings.clone();
-    changed.sound_effect_volume = 0.37;
-    settings
-        .update_at(&changed, &file.path, Policy::default())
-        .unwrap();
-    assert!(file.backups().is_empty(), "nothing was unreadable");
-    let saved: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
-    assert!(saved["labs"].get("cohere_spellings").is_none(), "{saved}");
-    assert_eq!(saved["labs"]["vocabulary_spellings"], json!(true));
-}
-
-#[test]
-fn an_old_lab_key_alone_is_saved_under_its_new_name() {
-    let file = SettingsFile::new(br#"{"labs":{"cohere_spellings":true}}"#);
-    let settings = AppSettings::load_from(&file.path).unwrap();
-    assert!(settings.labs.vocabulary_spellings);
-    let mut changed = settings.clone();
-    changed.sound_effect_volume = 0.37;
-    settings
-        .update_at(&changed, &file.path, Policy::default())
-        .unwrap();
-    let saved: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
-    assert!(saved["labs"].get("cohere_spellings").is_none(), "{saved}");
-    assert_eq!(saved["labs"]["vocabulary_spellings"], json!(true));
-}
-
-#[test]
 fn a_retired_playground_switch_loads_cleanly_without_backup() {
     for raw in [
         br#"{"labs":{"playground":true}}"#.as_slice(),
@@ -220,7 +182,7 @@ fn a_retired_playground_switch_loads_cleanly_without_backup() {
 
 /// SenseVoice Small was removed from the catalog for its upstream licence. A
 /// settings file that still chooses it costs only the speech model: the rest
-/// loads, launch is not refused, and the file stays as its owner left it.
+/// loads and launch is not refused.
 #[test]
 fn a_removed_catalog_model_falls_back_without_blocking_launch() {
     let raw = br#"{
@@ -236,17 +198,15 @@ fn a_removed_catalog_model_falls_back_without_blocking_launch() {
     );
     assert_eq!(
         settings.transcription,
-        TranscriptionSelection::default(),
-        "the removed model falls back to the default selection"
+        TranscriptionSelection {
+            language: "zh".into(),
+            ..TranscriptionSelection::default()
+        },
+        "the removed model falls back to Soniox in the saved language"
     );
     assert!(!settings.sound_effects);
     assert!(settings.meetings.enabled);
-    assert_eq!(
-        fs::read(&file.path).unwrap(),
-        raw,
-        "a stale model never rewrites the file"
-    );
-    assert!(file.backups().is_empty());
+    assert!(file.backups().is_empty(), "nothing was unreadable");
 }
 
 #[test]
@@ -291,50 +251,41 @@ fn a_delayed_read_cannot_republish_runtime_values_from_before_a_save() {
     assert!(crate::app_settings::microphone_policy().release_while_idle);
 }
 
-/// Removing the per-app editor must not erase or enable a saved choice. An
-/// unrelated edit must also keep the separate second and four extra bindings.
+/// An unrelated edit keeps the separate second and four extra bindings, and a
+/// file with a retired per-mode speech choice still loads.
 #[test]
-fn saved_mode_choices_and_five_shortcuts_survive_an_unrelated_edit() {
-    for enabled in [false, true] {
-        let binding = |key| HotkeyBinding {
-            modifiers: HotkeyModifiers::control_option(),
-            key: Some(HotkeyKey::named(key)),
-        };
-        let rows: Vec<_> = [
-            ("f1", "tap"),
-            ("f2", "hold"),
-            ("f3", "double_tap"),
-            ("f4", "hold_or_double_tap"),
-        ]
-        .into_iter()
-        .map(|(key, mode)| json!({"binding": binding(key), "mode": mode}))
-        .collect();
-        let speech = json!({"model":"parakeet_v3", "language":"es"});
-        let file = SettingsFile::new(&serde_json::to_vec(&json!({
-            "labs": {"app_model_switching": enabled, "second_dictation_shortcut":true, "more_dictation_shortcuts":true},
+fn saved_five_shortcuts_survive_an_unrelated_edit() {
+    let binding = |key| HotkeyBinding {
+        modifiers: HotkeyModifiers::control_option(),
+        key: Some(HotkeyKey::named(key)),
+    };
+    let rows: Vec<_> = [
+        ("f1", "tap"),
+        ("f2", "hold"),
+        ("f3", "double_tap"),
+        ("f4", "hold_or_double_tap"),
+    ]
+    .into_iter()
+    .map(|(key, mode)| json!({"binding": binding(key), "mode": mode}))
+    .collect();
+    let speech = json!({"model":"parakeet_v3", "language":"es"});
+    let file = SettingsFile::new(&serde_json::to_vec(&json!({
+            "labs": {"second_dictation_shortcut":true, "more_dictation_shortcuts":true},
             "dictation_processing": {"default_mode":{"speech":speech}, "modes":[{"name":"Work", "speech":speech}]},
             "second_dictation_hotkey":binding("f5"), "extra_dictation_hotkeys":rows,
         })).unwrap());
-        let before = AppSettings::load_from(&file.path).unwrap();
-        let mut edit = before.clone();
-        edit.sound_effects = !before.sound_effects;
-        before
-            .update_at(&edit, &file.path, Policy::default())
-            .unwrap();
-        let after = AppSettings::load_from(&file.path).unwrap();
-        assert_eq!(after.labs.app_model_switching, enabled);
-        for mode in [
-            &after.dictation_processing.default_mode,
-            &after.dictation_processing.modes[0],
-        ] {
-            assert_eq!(serde_json::to_value(&mode.speech).unwrap(), speech);
-        }
-        assert_eq!(after.second_dictation_hotkey, Some(binding("f5")));
-        assert_eq!(
-            serde_json::to_value(after.extra_dictation_hotkeys).unwrap(),
-            json!(rows)
-        );
-    }
+    let before = AppSettings::load_from(&file.path).unwrap();
+    let mut edit = before.clone();
+    edit.sound_effects = !before.sound_effects;
+    before
+        .update_at(&edit, &file.path, Policy::default())
+        .unwrap();
+    let after = AppSettings::load_from(&file.path).unwrap();
+    assert_eq!(after.second_dictation_hotkey, Some(binding("f5")));
+    assert_eq!(
+        serde_json::to_value(after.extra_dictation_hotkeys).unwrap(),
+        json!(rows)
+    );
 }
 
 /// The embedded service `hex transcribe` and the TypeScript SDK start reads
@@ -352,11 +303,7 @@ fn the_embedded_service_reads_the_saved_vocabulary() {
             sounds_like: Vec::new(),
         }]
     );
-    let bias =
-        crate::dictation::vocabulary::bias_for(&settings.vocabulary, settings.vocabulary_boost)
-            .expect("bias the saved terms");
-    assert_eq!(bias.0, ["Rune"]);
-    assert_eq!(bias.1.boost, Some(4.0));
+    assert_eq!(crate::dictation::vocabulary::shared_terms(), ["Rune"]);
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -952,7 +899,7 @@ fn a_second_dictation_shortcut_on_the_dictation_chord_stays_saved() {
 fn a_save_that_moves_the_dictation_shortcut_clears_a_saved_shortcut_sharing_it() {
     let shared = HotkeyBinding {
         modifiers: HotkeyModifiers {
-            function: true,
+            command: Some(crate::app_settings::ModifierSide::Right),
             ..HotkeyModifiers::default()
         },
         key: None,
@@ -1197,7 +1144,7 @@ fn launch_publishes_the_saved_selection_before_the_worker_starts() {
     let _restore = RestoredRuntime;
     let file = SettingsFile::new(b"{}");
     let saved = TranscriptionSelection {
-        model: TranscriptionModelId::WhisperLargeV3Turbo,
+        model: TranscriptionModelId::Soniox,
         language: "fr".into(),
     };
     AppSettings {
@@ -1335,42 +1282,4 @@ fn a_managed_lock_saves_a_retired_yearly_stats_choice_as_dictation_stats() {
         "the file's own Yearly stats choice survives the lock"
     );
     assert!(saved["labs"].get("yearly_stats").is_none());
-}
-
-/// Labs › Model switch shortcut saves both selections in one write: the saved
-/// other model becomes the one that runs, and the one that ran becomes the
-/// way back. A reload sees the same pair.
-#[test]
-fn a_model_switch_swap_saves_both_selections() {
-    use crate::app_settings::KeyboardModelChoice;
-    use crate::transcription::other_model;
-    let file = SettingsFile::new(b"{}");
-    let base = AppSettings::load_from(&file.path).unwrap();
-    let mut settings = base.clone();
-    settings.labs.model_switch_shortcut = true;
-    settings.model_switch_other = Some(KeyboardModelChoice {
-        model: TranscriptionModelId::ParakeetV3,
-        language: "es".into(),
-    });
-    let before = settings.transcription.clone();
-    let plan = other_model::planned(&settings).unwrap().unwrap();
-    let mut candidate = settings.clone();
-    candidate.model_switch_other = Some(plan.other.clone());
-    candidate.remember_transcription(plan.to.clone());
-    let saved = base
-        .update_at(&candidate, &file.path, Policy::default())
-        .unwrap();
-    assert_eq!(saved.transcription.model, TranscriptionModelId::ParakeetV3);
-    assert_eq!(saved.transcription.language, "es");
-    assert_eq!(
-        saved.model_switch_other,
-        Some(KeyboardModelChoice {
-            model: before.model,
-            language: before.language,
-        })
-    );
-
-    let reloaded = AppSettings::load_from(&file.path).unwrap();
-    assert_eq!(reloaded.transcription, saved.transcription);
-    assert_eq!(reloaded.model_switch_other, saved.model_switch_other);
 }

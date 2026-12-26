@@ -134,9 +134,6 @@ impl AppearanceTheme {
 pub struct LabsSettings {
     /// Live text beside the HUD while dictating.
     pub live_text: bool,
-    /// Live text with a shorter lookahead, so its words appear sooner at a
-    /// little more GPU work (Parakeet buffered streaming).
-    pub faster_live_text: bool,
     /// Provisional words in the focused text field as a Wayland input-method
     /// preedit, with the final text committed there (Linux Wayland).
     pub live_typing: bool,
@@ -153,9 +150,6 @@ pub struct LabsSettings {
     /// in Toggle: a held Hold capture and a double-tap lock take it too
     /// (every OS; Labs › Cancel in any mode).
     pub cancel_any_mode: bool,
-    /// The engine unloads the speech model after `unload_idle_minutes` (1, 5, 15 default, 30, 60) unused (issue 442).
-    pub unload_idle: bool,
-    pub unload_idle_minutes: u32,
     /// With Release microphone while idle on, the microphone stays open for
     /// `keep_microphone_open_seconds` after a capture, so the next one starts
     /// at once.
@@ -243,8 +237,6 @@ pub struct LabsSettings {
     pub smart_spacing: bool,
     /// Spoken symbol words ("comma", "hashtag", "underscore") become characters joined to their words (issue 678).
     pub spoken_symbols: bool,
-    /// The Local transcription picker offers a sort and a "Supports the saved language" toggle (issue 645).
-    pub picker_sort_filter: bool,
     /// The recorder keeps each modifier's side in a modifier-only chord, such as Right ⌘ + Right ⌥ (macOS, issue 710).
     pub sided_modifier_chords: bool,
     /// In Toggle mode, a press held past the hold threshold dictates until it lifts (macOS, issue 711).
@@ -255,10 +247,6 @@ pub struct LabsSettings {
     /// Double-tap-only accepts a dictation shortcut without a key: one or
     /// more modifiers, such as Option, Globe, or ⌃⌥ (macOS).
     pub double_tap_modifiers: bool,
-    /// The picker shows each model's raw error rate, benchmark, source, and conditions (issue 647).
-    pub benchmark_details: bool,
-    /// Parakeet Ultra joins the Local transcription picker (issue 648).
-    pub parakeet_ultra: bool,
     /// Menu, Pause, and Scroll Lock may be shortcut keys (Linux, issue 767).
     pub standalone_special_keys: bool,
     pub history_stats: bool,
@@ -270,16 +258,8 @@ pub struct LabsSettings {
     /// without touching the stored entry (Labs › History actions).
     pub history_actions: bool,
     pub recent_dictations: bool,
-    pub skip_pauses: bool,
     /// Output's Try card offers Vocabulary and Fix this beside its result (issue 989).
     pub output_fixes: bool,
-    /// The picker's "Use model file where it is…" adds a GGUF file without copying it (issue 941).
-    pub model_in_place: bool,
-    /// An import may use Q6_K, Q5_K, or Q4_K weights, which Metal runs and
-    /// Hex hasn't verified (macOS).
-    pub k_quant_models: bool,
-    /// The picker's All speech models view offers "Only downloaded models" (issue 1018).
-    pub picker_downloaded: bool,
     /// A proxy that asks for a Windows sign-in (Negotiate or NTLM) gets the
     /// signed-in user's, so model downloads get through (Windows; Labs ›
     /// Sign in to proxies with Windows, issue 4131).
@@ -464,13 +444,6 @@ pub struct LabsSettings {
     /// The menu bar's Vocabulary submenu adds a term or opens the sheet, and
     /// lists the last five saved terms (macOS; Labs › Vocabulary menu).
     pub vocabulary_menu: bool,
-    /// A model that takes no vocabulary (Cohere Transcribe 2, GigaAM,
-    /// SenseVoice, Apple Speech, CTC heads) writes each vocabulary term in
-    /// place of its listed "sounds like" spellings after a whole-clip run, as
-    /// Whisper and Qwen3-ASR runs do (issue 3676; Labs › Misheard as for
-    /// every model). Also read from the key this lab first shipped under.
-    #[serde(alias = "cohere_spellings")]
-    pub vocabulary_spellings: bool,
     /// After a whole-clip run, names and split compounds a transcript spelled
     /// another way take their Vocabulary spelling (Labs › Sound-alike
     /// vocabulary).
@@ -493,9 +466,6 @@ pub struct LabsSettings {
     /// Labs › Translate: hold `translate_hotkey` to translate a dictation
     /// into `translate_target` (macOS, with Translate available).
     pub translate: bool,
-    /// A dictation reads text from the focused window screenshot with local
-    /// OCR and adds it as dictation context (every OS; Labs › Read text from screen).
-    pub local_ocr: bool,
     /// A read-only Shortcuts pane lists every available keyboard shortcut in
     /// one place (every OS, dev builds; Labs › Keyboard shortcuts).
     pub keyboard_shortcuts: bool,
@@ -551,12 +521,6 @@ pub struct LabsSettings {
     /// "While dictating" applies only while the default output is speakers;
     /// headphones are left alone.
     pub speakers_only: bool,
-    /// A dictation mode's speech model and language follow the foreground
-    /// application (macOS and Windows).
-    pub app_model_switching: bool,
-    /// `model_switch_hotkey` swaps the dictation selection with the saved
-    /// other model and language, and back.
-    pub model_switch_shortcut: bool,
     /// The menu bar lists the next calendar meetings, each a local start and
     /// end time and title; choosing one with a call link opens it (macOS,
     /// with Meetings on and a calendar connected).
@@ -658,9 +622,6 @@ pub struct LabsSettings {
     #[serde(skip_serializing)]
     pub screen_recording: Option<bool>,
 }
-
-/// The idle times Labs › Free memory when idle offers, in minutes.
-pub const UNLOAD_IDLE_MINUTES: [u32; 5] = [1, 5, 15, 30, 60];
 
 /// The gap above the Dock or the screen's bottom edge the dictation HUD
 /// keeps while Labs › HUD height is off, in points.
@@ -793,14 +754,11 @@ impl Default for LabsSettings {
     fn default() -> Self {
         Self {
             live_text: false,
-            faster_live_text: false,
             live_typing: false,
             compositor_shortcuts: false,
             cursor_context: false,
             mouse_shortcuts: false,
             cancel_any_mode: false,
-            unload_idle: false,
-            unload_idle_minutes: 15,
             keep_microphone_open: false,
             keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
             keep_bluetooth_mic_warm: false,
@@ -828,23 +786,16 @@ impl Default for LabsSettings {
             terminal_paste_shortcut: false,
             smart_spacing: false,
             spoken_symbols: false,
-            picker_sort_filter: false,
             sided_modifier_chords: false,
             tap_or_hold: false,
             toggle_stop_immediately: false,
             double_tap_modifiers: false,
-            benchmark_details: false,
-            parakeet_ultra: false,
             standalone_special_keys: false,
             history_stats: false,
             history_stats_strip: false,
             history_actions: false,
             recent_dictations: false,
-            skip_pauses: false,
             output_fixes: false,
-            model_in_place: false,
-            k_quant_models: false,
-            picker_downloaded: false,
             windows_proxy_sign_in: false,
             section_key_alone: false,
             microphone_key: false,
@@ -877,14 +828,12 @@ impl Default for LabsSettings {
             keep_cancelled_words: false,
             vocabulary_files: false,
             vocabulary_menu: false,
-            vocabulary_spellings: false,
             sound_alike_vocabulary: false,
             only_my_languages: false,
             new_settings_window: false,
             new_settings_window_icons: SettingsRowsIcons::All,
             new_settings_window_agents_done: false,
             translate: false,
-            local_ocr: false,
             keyboard_shortcuts: false,
             refined_navigation: false,
             auto_languages: Vec::new(),
@@ -900,8 +849,6 @@ impl Default for LabsSettings {
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,
-            app_model_switching: false,
-            model_switch_shortcut: false,
             calendar_menu: false,
             hide_unanswered_invites: false,
             meet_calendar_account: false,

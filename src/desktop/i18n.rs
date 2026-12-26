@@ -86,6 +86,7 @@ mod shortcut_picks_mode;
 mod shortcut_screens;
 mod shortcuts;
 mod signature;
+mod soniox;
 mod sound_alike_vocabulary;
 mod sound_server;
 mod speaker_diarization;
@@ -452,6 +453,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         recording_hud::TRANSLATIONS,
         remote_transcription::TRANSLATIONS,
         models_dev::TRANSLATIONS,
+        soniox::TRANSLATIONS,
     ];
     TABLES.iter().flat_map(|table| table.iter())
 }
@@ -783,6 +785,7 @@ mod tests {
         include_str!("../rune_ui.rs"),
         include_str!("../rune_ui/activity.rs"),
         include_str!("../rune_ui/agent_card.rs"),
+        include_str!("../rune_ui/api_key.rs"),
         include_str!("../rune_ui/agent_card/sheet.rs"),
         include_str!("../rune_ui/agent_card/tutorial.rs"),
         include_str!("../rune_ui/drop_transcribe.rs"),
@@ -849,10 +852,6 @@ mod tests {
         include_str!("../rune_ui/meetings/setup.rs"),
         include_str!("../rune_ui/meetings/tags.rs"),
         include_str!("../rune_ui/models.rs"),
-        include_str!("../rune_ui/found.rs"),
-        include_str!("../rune_ui/found_choice.rs"),
-        include_str!("../rune_ui/model_details.rs"),
-        include_str!("../rune_ui/model_import.rs"),
         include_str!("../rune_ui/modes.rs"),
         include_str!("../rune_ui/modes/neutral_voice.rs"),
         include_str!("../rune_ui/modes/prompt_rewrite.rs"),
@@ -910,9 +909,6 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../screenshots/unified.rs"),
         include_str!("../rune_ui/picker.rs"),
-        include_str!("../rune_ui/picker/compare.rs"),
-        include_str!("../rune_ui/picker/facts.rs"),
-        include_str!("../rune_ui/picker/list.rs"),
         include_str!("../rune_ui/platform_settings.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/scrawl.rs"),
@@ -1006,7 +1002,6 @@ mod tests {
         include_str!("../rune_ui/sound_sets.rs"),
         include_str!("../rune_ui/calls.rs"),
         include_str!("../rune_ui/meeting_capsules/offer.rs"),
-        include_str!("../rune_ui/speech_model.rs"),
         include_str!("../rune_ui/vocabulary.rs"),
         include_str!("../rune_ui/windows_host.rs"),
         include_str!("tray_menu.rs"),

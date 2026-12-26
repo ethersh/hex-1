@@ -59,31 +59,14 @@ App and model downloads have different hosts. Managed networks may need to allow
   2.3.1, which reach it through a redirect).
 - GitHub release downloads and their asset delivery host for the alternative DMG
   and, on macOS while Clean up what I say is on and can run (Language is
-  English, or Auto with a model that reports the language it heard: Whisper,
-  Qwen3-ASR, or Cohere Transcribe 2), its cleanup model.
-- `huggingface.co` and its model download CDN for dictation-model setup.
-  Where huggingface.co is blocked or slow, set `HF_ENDPOINT` to an HTTPS
-  Hugging Face mirror (for example `HF_ENDPOINT=https://hf-mirror.com`) in
-  the environment Hex starts from; model and speech-detector downloads then
-  go there, and failures name that host. Every file is still checked against
-  its pinned SHA-256, so a mirror can't change what Hex runs. Hex reads it
-  once per run, at the first model download (restart Hex after changing it); an `http://` URL, a user name or password, a query, or an
-  unparseable value is ignored (logged) and Hex uses huggingface.co. Source
-  and license links always point at huggingface.co. Unset it to go back.
-  `scripts/setup-parakeet.sh` honours it too, with the same rules (surrounding
-  whitespace and trailing slashes are trimmed), but refuses an invalid value
-  instead of falling back. Choosing a model file stays the
-  fallback when no host is reachable.
+  English or Auto), its cleanup model.
+- `stt-rt.soniox.com` (WebSocket over TLS) for transcription, and
+  `huggingface.co` for the optional meeting speaker model.
 
 On Windows, Hex's HTTPS (downloads, update checks, transforms' `fetch`) asks
 Schannel for TLS 1.2 at most: through some managed proxies, TLS 1.3
 connections failed mid-download with `SEC_E_INVALID_TOKEN` (os error
 -2146893048) or a reset, while TLS 1.2 succeeded (#3593).
-
-On September 11, 2026, a HEAD request for the pinned default Parakeet Unified
-English artifact followed `huggingface.co` to `us.aws.cdn.hf.co` and returned
-HTTP 200. This is an observed delivery host, not a permanent exhaustive CDN list.
-No model body was downloaded for that check.
 
 Model downloads, update checks, and transformation scripts' `fetch` go through
 Hex's own HTTPS client (`src/net.rs`, #894), which behaves like a browser on a

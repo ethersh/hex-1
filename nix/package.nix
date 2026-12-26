@@ -81,17 +81,9 @@ let
   # computed from. scripts/check-nix-git-pins.py fails a pull request that bumps
   # one without the other, before Nix reports a hash mismatch.
   cargoGitDependencies = {
-    "transcribe-rs-0.3.11" = {
-      rev = "e37c66b6df43af51fde8dec34f98a07aaf09564c";
-      hash = "sha256-MJJiug3LfbKsuHcL2+LJk95+j5kk/MWzb5ihdBlHLmE=";
-    };
     "rune-0.0.1" = {
       rev = "e63ebe867d439027cacc81372c9931802c8ef512";
       hash = "sha256-FYfNc7B1JPNjSvM4Ars/Hkoz1ysXtpIydR6kRg/oCEE=";
-    };
-    "transcribe-cpp-sys-0.6.0" = {
-      rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e";
-      hash = "sha256-BSVlIvzY3bTPEZNY4VOZHfoWrwkWM644ls/diJ+9VCo=";
     };
   };
   # The vendor tree names every Git crate `<name>-<version>`, so the rune

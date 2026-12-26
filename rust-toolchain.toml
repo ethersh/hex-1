@@ -1,0 +1,4 @@
+# Rune needs Cargo 1.99 or newer. Pinned here so no default toolchain has to change.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

@@ -14,19 +14,6 @@
       "title": "Live text"
     },
     {
-      "added": "2026-11-20",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "faster-live-text",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Show live words sooner, and paste text from the same shorter lookahead, at a little more GPU work",
-      "title": "Faster live text"
-    },
-    {
       "added": "2026-11-07",
       "group": "dictation",
       "groupTitle": "Dictation",
@@ -47,32 +34,6 @@
       ],
       "summary": "Paste with Ctrl+Shift+V so terminals accept it",
       "title": "Terminal paste"
-    },
-    {
-      "added": "2026-10-30",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "keyboard-model-switching",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "When you switch keyboard language, Hex switches to the speech model you picked for it",
-      "title": "Switch model with keyboard language"
-    },
-    {
-      "added": "2026-11-24",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "model-switch-shortcut",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "One shortcut swaps dictation to another model and language, and pressing it again swaps back",
-      "title": "Model switch shortcut"
     },
     {
       "added": "2026-10-30",
@@ -106,19 +67,6 @@
       ],
       "summary": "Other apps see your dictation key too, so it can also be push-to-talk in apps like Discord",
       "title": "Share dictation shortcut with other apps"
-    },
-    {
-      "added": "2026-10-31",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "unload-idle",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Frees the speech model's memory after a while unused. The next dictation reloads it.",
-      "title": "Free memory when idle"
     },
     {
       "added": "2026-11-11",
@@ -316,19 +264,6 @@
     },
     {
       "added": "2026-10-31",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "picker-sort-filter",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Sort the speech model list by size or name and show only models for your language",
-      "title": "Sort and filter models"
-    },
-    {
-      "added": "2026-10-31",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",
       "id": "sided-modifier-chords",
@@ -360,32 +295,6 @@
       ],
       "summary": "In Double-tap mode, tap a shortcut made only of Option, Command, Shift, Control, or Globe, with no letter or number key, twice to dictate",
       "title": "Double-tap Option, Command, or Globe"
-    },
-    {
-      "added": "2026-10-31",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "benchmark-details",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Show each speech model's error rate, language, and how it was tested, in the model list",
-      "title": "Model test details"
-    },
-    {
-      "added": "2026-11-01",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "parakeet-ultra",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Offer Parakeet Ultra, a tuned Parakeet v3 from Moondream, in the speech model list",
-      "title": "Parakeet Ultra"
     },
     {
       "added": "2026-11-01",
@@ -437,18 +346,6 @@
       "title": "Copy recent dictations"
     },
     {
-      "added": "2026-11-01",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "skip-pauses",
-      "oses": [
-        "windows",
-        "linux"
-      ],
-      "summary": "Shorten long pauses before the recording is turned into text, so slow computers paste sooner",
-      "title": "Skip long pauses"
-    },
-    {
       "added": "2026-11-02",
       "group": "output",
       "groupTitle": "Output",
@@ -460,45 +357,6 @@
       ],
       "summary": "Offer Vocabulary and Fix this beside Output's Try result, to correct a wrong result",
       "title": "Fix results in Output"
-    },
-    {
-      "added": "2026-11-02",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "model-in-place",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Add a speech model file without copying it, so several accounts can share one file",
-      "title": "Use model files where they are"
-    },
-    {
-      "added": "2026-11-13",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "k-quant-models",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Add your own speech model files saved in smaller formats (Q6_K, Q5_K, or Q4_K). They take less space, but Hex hasn't checked them, so accuracy may vary.",
-      "title": "Smaller model files"
-    },
-    {
-      "added": "2026-11-02",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "picker-downloaded",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Show only downloaded speech models in the list, with the space they take",
-      "title": "Downloaded models only"
     },
     {
       "added": "2026-11-02",
@@ -533,7 +391,7 @@
         "windows",
         "linux"
       ],
-      "summary": "Keep the audio of your dictations in History, so you can turn them into text again with another speech model",
+      "summary": "Keep the audio of your dictations in History, so you can turn them into text again",
       "title": "Keep recordings"
     },
     {
@@ -1200,19 +1058,6 @@
       "title": "Type into Omnissa Horizon"
     },
     {
-      "added": "2026-12-09",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "vocabulary-spellings",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Models that take no vocabulary, like Cohere Transcribe 2, GigaAM and Apple Speech, write your terms in place of their Misheard as spellings",
-      "title": "Misheard as for every model"
-    },
-    {
       "added": "2026-12-10",
       "group": "dictation",
       "groupTitle": "Dictation",
@@ -1370,19 +1215,6 @@
       ],
       "summary": "When your network's proxy asks for a sign-in, Hex signs in with your Windows account so model downloads get through.",
       "title": "Sign in to proxies with Windows"
-    },
-    {
-      "added": "2026-12-18",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "local-ocr",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Read text from the focused window screenshot with local OCR and add it as dictation context",
-      "title": "Read text from screen"
     },
     {
       "added": "2026-12-18",

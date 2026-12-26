@@ -1,6 +1,6 @@
 //! Argument schema, separate from process startup and dispatch.
 use crate::{accessibility, control, dev_build, dictation};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
@@ -63,36 +63,6 @@ pub(super) enum Command {
         #[command(subcommand)]
         command: MeetingCommand,
     },
-    /// Measure the local transcription runtime against a fixed WAV corpus.
-    #[command(hide = true)]
-    BenchmarkTranscription {
-        /// JSON manifest containing audio paths and reference transcripts.
-        manifest: PathBuf,
-        /// Runtime to measure.
-        #[arg(long, value_enum, default_value = "transcribe-cpp")]
-        backend: TranscriptionBenchmarkBackend,
-        /// Override the default GGUF model path for the transcribe.cpp backend.
-        #[arg(long)]
-        model: Option<PathBuf>,
-        /// Full-corpus passes discarded before measurement.
-        #[arg(long, default_value_t = 1)]
-        warmups: usize,
-        /// Full-corpus measured passes.
-        #[arg(long, default_value_t = 7)]
-        runs: usize,
-        /// Hear with the manifest's scoring vocabulary (Parakeet's bias, the
-        /// "sounds like" and sound-alike passes) at Normal boost, instead of
-        /// none.
-        #[arg(long)]
-        bias: bool,
-    },
-}
-
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy, ValueEnum)]
-pub(super) enum TranscriptionBenchmarkBackend {
-    Onnx,
-    TranscribeCpp,
 }
 
 #[cfg(target_os = "macos")]

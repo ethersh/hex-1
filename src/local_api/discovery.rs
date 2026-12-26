@@ -337,81 +337,6 @@ impl Endpoint {
             max_response,
         )
     }
-
-    /// An empty authenticated POST answered with server-sent events: each
-    /// `data:` event goes to `event` until it returns `true` or the stream
-    /// ends. A refusal returns its status and body instead; a 200 returns
-    /// an empty body. No event may exceed `max_event` bytes, and the stream
-    /// may stay quiet (keep-alives count) at most `idle` at a time.
-    pub(crate) fn events(
-        &self,
-        path: &str,
-        idle: Duration,
-        max_event: usize,
-        mut event: impl FnMut(&serde_json::Value) -> bool,
-    ) -> Result<(u16, Vec<u8>)> {
-        use std::io::BufRead as _;
-
-        let mut stream = TcpStream::connect_timeout(&self.address, CONNECTION_TIMEOUT)
-            .wrap_err("could not connect to Hex's local API")?;
-        stream.set_read_timeout(Some(idle))?;
-        stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
-        write!(
-            stream,
-            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            self.token,
-        )?;
-        stream.flush()?;
-        let mut reader = std::io::BufReader::new(stream);
-        let mut line = Vec::new();
-        let next_line = |reader: &mut std::io::BufReader<TcpStream>, line: &mut Vec<u8>| {
-            line.clear();
-            let read = reader
-                .by_ref()
-                .take(max_event as u64 + 1)
-                .read_until(b'\n', line)?;
-            if line.len() > max_event {
-                bail!("Hex sent an event that is too large");
-            }
-            Ok::<_, color_eyre::Report>(read)
-        };
-        if next_line(&mut reader, &mut line)? == 0 {
-            bail!("Hex didn't answer");
-        }
-        let status = std::str::from_utf8(&line)
-            .ok()
-            .and_then(|line| line.split_ascii_whitespace().nth(1))
-            .and_then(|status| status.parse::<u16>().ok())
-            .ok_or_else(|| eyre!("Hex's response has no HTTP status"))?;
-        loop {
-            if next_line(&mut reader, &mut line)? == 0 {
-                bail!("Hex's response is malformed");
-            }
-            if line == b"\r\n" || line == b"\n" {
-                break;
-            }
-        }
-        if status != 200 {
-            let mut body = Vec::new();
-            reader
-                .take(max_event as u64 + 1)
-                .read_to_end(&mut body)
-                .wrap_err("Hex didn't finish answering")?;
-            body.truncate(max_event);
-            return Ok((status, body));
-        }
-        while next_line(&mut reader, &mut line)? != 0 {
-            let Some(data) = line.strip_prefix(b"data:") else {
-                continue;
-            };
-            let value = serde_json::from_slice::<serde_json::Value>(data.trim_ascii())
-                .wrap_err("Hex sent an unreadable event")?;
-            if event(&value) {
-                break;
-            }
-        }
-        Ok((200, Vec::new()))
-    }
 }
 
 fn send(
@@ -879,52 +804,6 @@ mod tests {
                 String::from_utf8_lossy(&line)
             );
         }
-    }
-
-    #[test]
-    fn events_read_until_the_terminal_one() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap() <= 2 {
-                    break;
-                }
-            }
-            stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-                      data: {\"type\":\"downloading\",\"downloadedBytes\":5}\n\n\
-                      : keep-alive\n\n\
-                      data: {\"type\":\"ok\"}\n\n",
-                )
-                .unwrap();
-        });
-        let endpoint = Endpoint {
-            address,
-            token: TOKEN.into(),
-        };
-        let mut kinds = Vec::new();
-        let (status, _) = endpoint
-            .events(
-                "/models/x/prepare",
-                Duration::from_secs(10),
-                1024,
-                |event| {
-                    let kind = event["type"].as_str().unwrap().to_owned();
-                    let done = kind == "ok";
-                    kinds.push(kind);
-                    done
-                },
-            )
-            .unwrap();
-        server.join().unwrap();
-        assert_eq!(status, 200);
-        assert_eq!(kinds, ["downloading", "ok"]);
     }
 
     /// Hex answers before reading a body it rejects and closes; the answer

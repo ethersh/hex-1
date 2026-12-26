@@ -36,16 +36,10 @@ impl RecordingEnvironmentState {
 
 impl Recording {
     /// Raises the head to where output suppression actually took effect, as
-    /// the environment reported it, and tells an open stream.
+    /// the environment reported it.
     pub(super) fn apply_suppression_report(&mut self) {
-        let Some(at) = self.effective_suppression() else {
-            return;
-        };
-        let Some(head) = self.note_suppression_through(at) else {
-            return;
-        };
-        if let Some(stream) = &mut self.stream {
-            stream.raise_ignored_head(head);
+        if let Some(at) = self.effective_suppression() {
+            self.note_suppression_through(at);
         }
     }
 

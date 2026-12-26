@@ -10,7 +10,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::mpsc::TrySendError;
 use std::time::{Duration, Instant};
 
-use crate::transcription::engine::Partial;
+use crate::transcription::Partial;
 
 /// How long a dictation lives without a heartbeat from its owner.
 pub(crate) const LEASE: Duration = Duration::from_secs(10);
@@ -292,9 +292,6 @@ mod owner {
         audio: Option<SyncSender<DictationAudioChunk>>,
         #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
         partials: Option<SyncSender<Partial>>,
-        /// Makes the recording's live stream publish its text while the
-        /// client wants it.
-        _live_text: Option<crate::dictation::live_text::ClientDemand>,
         last_level: Option<Instant>,
         lease_deadline: Instant,
         /// The remote backend pinned before this capture's audio began; None
@@ -429,11 +426,6 @@ mod owner {
                         source,
                         levels,
                         audio: None,
-                        // Asked before the recording's stream begins, which
-                        // decides whether it publishes text.
-                        _live_text: partials
-                            .is_some()
-                            .then(crate::dictation::live_text::client_demand),
                         partials,
                         last_level: None,
                         lease_deadline: now + LEASE,

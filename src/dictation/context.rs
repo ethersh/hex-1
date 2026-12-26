@@ -624,22 +624,6 @@ pub fn frontmost_bundle_id() -> Option<String> {
     })
 }
 
-/// The frontmost application's names, as [`application_names`] reads them,
-/// without reading a page or a window title: what a dictation mode's
-/// application matches (Labs › Switch model with app). `None` when Hex itself
-/// owns the frontmost application, since its own window names no mode, or
-/// when macOS reports none.
-#[cfg(target_os = "macos")]
-pub fn frontmost_other_application() -> Option<(String, Option<String>)> {
-    autoreleasepool(|_| {
-        let application = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        if application.processIdentifier() == std::process::id() as i32 {
-            return None;
-        }
-        application_names(&application)
-    })
-}
-
 /// The frontmost application's process ID, for Accessibility reads.
 #[cfg(target_os = "macos")]
 pub fn frontmost_pid() -> Option<i32> {

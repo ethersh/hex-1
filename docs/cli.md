@@ -1,7 +1,7 @@
 # `hex` control CLI
 
 The control commands drive the one running Hex: start or stop a dictation or a
-meeting, change any setting, switch models, open the window, quit, or read its
+meeting, change any setting, open the window, quit, or read its
 status. They are meant for agents and scripts as much as people, so every
 command takes `--json`, is idempotent, and exits with a stable code.
 
@@ -15,8 +15,7 @@ commands through each OS's thin adapter (`linux/app`, `windows/rune`); macOS's
 host is `macos_rune::control`. A command the running Hex can't do on its OS
 answers `unsupported` at runtime (exit 1) instead of being missing from the
 CLI; `hex status --json` lists the OS's `capabilities`. Today that is
-`screenshot` outside macOS, `typed-text` outside Linux, and the local `model`
-tools on macOS.
+`screenshot` outside macOS and `typed-text` outside Linux.
 
 On Windows a terminal runs `hex` as `hex.com`, a console program that runs
 the app's `hex.exe` and waits for it, so commands print, return their exit
@@ -42,7 +41,7 @@ hex
 │   └── start|toggle --mic <name>  Labs (macOS): record this dictation from that microphone (below)
 ├── paste-last                     paste the last dictation (Option-Shift-V); refused while recording
 ├── typed-text                     Labs › Transform typed text (Linux): replace the focused field's text
-├── transcribe <file> [--model <id>] [--language L]  print an audio or video file's transcript
+├── transcribe <file> [--language L]  print an audio or video file's transcript
 ├── meetings
 │   ├── record [--title T]         as the menu bar's Record Meeting; needs meetings.enabled
 │   │                              (busy while the last meeting stops or transcribes)
@@ -58,17 +57,10 @@ hex
 │   ├── get <key|prefix>           one setting, or every key under a prefix (`meetings`)
 │   ├── set <key> <value>
 │   └── apply <file|->              a JSON object of key: value, all or none
-├── model
-│   ├── list                       every model, its languages and size, installed or not
-│   ├── use <id> [--language L]    installed models only; never downloads or repairs (L may be en,es: Auto among those, Labs)
-│   ├── switch <id> [--language L] switch to an installed model, or download it first
-│   ├── install [id] [--language L] download, then switch to it (default: the selected model)
-│   ├── cancel                     stop a download or load in progress
-│   ├── import <path> [--name N]   check and copy in a GGUF; prints its custom-… id
-│   ├── rename <id> <name>         an import's picker name
-│   ├── repair <id>                rehash Hex's copy; ready again if it still matches
-│   ├── remove <id>                a downloaded model or an import (not the selected model)
-│   └── status|devices|check|transcribe <wav>  Linux and Windows, run in this process
+├── key                            the Soniox API key in the Mac's Keychain (no running Hex needed)
+│   ├── set                        read the key from standard input and save it; never an argument
+│   ├── status                     whether a key is saved; never prints it
+│   └── clear                      remove it
 ├── commands
 │   ├── init                       create ~/.config/hex (local, no running Hex needed)
 │   └── check                      validate ~/.config/hex/hex.config.ts transformations
@@ -223,39 +215,23 @@ shortcut is on (`disabled`), because its Ctrl+V would become Ctrl+Shift+V. It
 sends Ctrl+A and Ctrl+C, so it is not meant for terminals. While a capture
 records or finishes, it answers done but the listener drops the job.
 
-`transcribe <file>` prints a recording's transcript to stdout with the
-selected dictation model, or the one `--model` names; `--language` picks a
-language the model supports. It reads WAV, AIFF, CAF, FLAC, MP3, Ogg (Vorbis
-and Opus), WebM/Matroska audio, and MP4/M4A/MOV audio (AAC-LC, HE-AAC, ALAC),
-from audio files or a video's soundtrack, decoded in this process with no
-external tool. The file is opened and its first audio decoded before anything
-else runs, so a file Hex can't read is refused with `unsupported`. A
-recording of any length is decoded and sent in pieces of at most 30 seconds,
-so Hex holds about one piece rather than the whole file; the pieces' text is
-joined with one space.
+`transcribe <file>` prints a recording's transcript to stdout. The audio goes
+to Soniox; `--language` picks the language to listen for. It reads WAV, AIFF,
+CAF, FLAC, MP3, Ogg (Vorbis and Opus), WebM/Matroska audio, and MP4/M4A/MOV
+audio (AAC-LC, HE-AAC, ALAC), from audio files or a video's soundtrack, decoded
+in this process with no external tool. A file Hex can't read is refused with
+`unsupported`, and with no key saved it answers `api-key-missing`. A file with
+no speech answers `no-speech` (exit 4). stdout carries only the transcript or
+the `--json` reply; a progress line goes to stderr only when it is a terminal.
+Ctrl-C ends it with exit 130, printing nothing. It never pastes, records
+History, runs mode processing, or logs the transcript.
 
-Each piece goes to the local API's `POST /transcriptions` with that model
-named. File transcription and this route always stay local, even while Remote
-Dictation is active. With Hex running, that is the app's own API: a piece that short runs
-on Hex's dictation engine when it already holds that model, so no second copy
-loads and dictation can run between pieces. With Hex stopped, the command
-starts its own `hex service --embedded` (the TypeScript SDK's direct child),
-uses it for every piece, and ends it on every exit; it never publishes it or
-starts a second service beside a running Hex. A model that isn't downloaded
-is offered once, `Download <model> (<size>)? [Y/n]`, only when stdin and
-stderr are terminals and `--json` is off; yes downloads, verifies, and loads
-it, then the piece is tried again. Otherwise the command answers
-`model-unavailable` and names `hex model install`.
+`key set` reads the key from standard input, so it never reaches the shell's
+history or the process list:
 
-The service skips silence (a piece the speech detector hears nothing in, once
-it is installed, unless a second of it rises clearly over a steady background
-noise such as a fan; a stock phrase like "Thank you." decoded from such a piece
-is dropped), and only a file with no speech at all answers `no-speech`
-(exit 4). stdout carries only the transcript or the `--json` reply (the same
-`transcript` status `dictation stop --print` uses); a progress line goes to
-stderr only when it is a terminal. Ctrl-C ends the command and its service,
-printing nothing, with exit 130. It never pastes, records History, runs mode
-processing, or logs the transcript.
+```sh
+pbpaste | hex key set
+```
 
 `completions <shell>` prints a completion script for `hex` to stdout and
 nothing else. The script is
@@ -272,66 +248,6 @@ hex completions fish > ~/.config/fish/completions/hex.fish
 For zsh, put `~/.zfunc` on `fpath` before `compinit` runs, in `~/.zshrc`:
 `fpath=(~/.zfunc $fpath)`. Elsewhere, write the script into a directory
 already on `fpath`.
-
-`model import`, `rename`, `repair`, and `remove` run in this process on every
-OS; `hex models` is an alias for `hex model`. An import's id is `custom-` and
-the first 16 hex digits of its SHA-256, and every model command takes it. One
-that is missing or changed answers `model-unavailable` with the reason.
-An import offers the languages its `general.languages` declares (`nb` is
-Norwegian Bokmål); a Parakeet whose header carries a language prompt
-(`stt.parakeet.prompt.dictionary.locales`) or a GigaAM whose header carries a
-language table (`stt.gigaam.language.codes`, GigaAM Multilingual) is given the
-selected language.
-Importing the same file again rereads what its header declares.
-`model list` also looks in the Hugging Face cache and says where each model
-comes from (`download`, `hex`, `imported`, or `found: owner/name@abcdef1`); a
-compatible file there that isn't a catalog model is listed as `custom-<first 16
-hex of its blob>` `(not tested by Hex)`, and `model use` with that id checks it
-in full and uses it where it is. `remove` deletes a downloaded catalog model
-(or Hex's copy of an import) as the picker's Delete does, and refuses the
-selected model; on a found file it only forgets it (see [Speech models](../README.md#speech-models)).
-While remote dictation is active, `model list` clears `selected` on the local
-entries so it does not star a local model. `model list --json` also gives each model `supports_language_detection`
-(it offers `auto`), `accepts_language_hint` (whether the selected language
-reaches transcription; `false` for models that transcribe every language they
-know whatever is selected), `realtime` (seconds of speech per second of
-transcription, `~33x` → `33`; `null` where Hex has no figure, as for imports),
-and `architecture` (`parakeet`, `whisper`, `qwen3_asr`, `cohere_asr`,
-`cohere_v2`, `gigaam`, `sensevoice`, or `granite_speech5_ctc`). A found file
-Hex hasn't checked reports `null` for the first three and the architecture its
-header declares. All four are optional, so a reply from an older Hex reads
-without them.
-
-`model use` switches only to a downloaded model and checks it on disk; it never
-downloads or repairs one (`model install` does). It changes only the local
-`transcription` selection: choosing a local model never turns
-`remote_transcription.use_for.dictation` off, and local speech and Remote
-Dictation coexist. It keeps that model's own
-remembered language, as the menu bar does; `--language`
-overrides only the language, and must be one the model supports.
-With Labs › Only my languages on, `--language` also takes a comma list such
-as `en,es`: the model is set to Auto and `labs.auto_languages` to that list, so
-a dictation is transcribed only in those languages. Every listed language must
-be one the model supports, and the model's Auto must be one the lab can limit
-(Whisper, Qwen3-ASR, and Cohere Transcribe 2 pick among the languages;
-Parakeet v3, its kin, Nemotron 3.5, and Granite block alphabets none of them
-use);
-otherwise it answers `invalid-value`, and with the lab off `disabled`. The
-list is shared by every model, and `hex settings set labs.auto_languages
-en,es` (or a JSON list; `[]` clears it) sets it alone.
-
-`model switch` asks the running Hex to swap the dictation model and
-language with the other choice Labs › Model switch shortcut saved
-(`model_switch_other`), exactly as its key does, through the same
-installed-only preparation as `model use`. It answers `busy` while Hex
-records or has accepted dictation jobs pending, and once the new model loads
-both selections are saved together;
-a failed preparation keeps the active model and the saved choice. Pressing
-the key again, or running it again, swaps back. It never downloads: an other
-model that isn't installed answers `not-installed`, a current model that
-can't be the saved other choice (Apple Speech) answers `unavailable`, the
-selection already running answers `changed: false`, and with the Lab off it
-answers `unavailable`.
 
 `vocabulary` edits the shared vocabulary through the
 running Hex, which saves settings and reloads them as a window edit would.
@@ -350,14 +266,6 @@ command and `hex start` then answer `outdated` (exit 1) instead of
 `not-running`, and `hex restart` restarts its systemd unit into the installed
 build and waits for it to answer (#915); one not run by the unit has to be
 quit from its window or tray.
-
-`model install` with Hex running downloads in the background, as Settings
-does; with no Hex running it downloads here (on macOS through an embedded
-service, as `hex transcribe` does) and then selects the model, printing progress (the source-install step `hex model
-install`). A Hex that starts while the download runs makes the switch instead.
-`model status`, `devices`, `check`, and `model transcribe` are local tools on Linux
-and Windows and take the selected model unless one is named; macOS answers
-`unsupported`.
 
 `start` and `restart` keep the `HEX_*` environment (`HEX_RETAIN_DICTATION_AUDIO`,
 `HEX_ENABLE_LLM`, and so on): macOS opens apps without the caller's
@@ -520,8 +428,8 @@ the new meeting's id in `"id"` (`--json`) for `hex meetings show <id>`; the
 Meetings pane shows any later failure, as for the button. It is refused, with
 exit 1 and nothing imported, when the lab is off (`disabled`), when Meetings
 is off (`feature-off`), while a meeting records or transcribes or another
-import runs (`busy`), when the selected speech model isn't installed
-(`not-installed`), for a missing file (`not-found`), and for an unsupported
+import runs (`busy`), when no Soniox API key is saved
+(`api-key-missing`), for a missing file (`not-found`), and for an unsupported
 file or a start time in the future (`invalid-value`). Only one import runs at
 a time, so a second command sent while one runs answers `busy` at once. A
 symlink keeps its own name, which titles the meeting, and its extension.
@@ -617,7 +525,7 @@ hex dev call-window watch --app com.tinyspeck.slackmacgap --out ~/huddle-watch.j
 2  usage error (clap)
 3  Hex isn't running (code `not-running`); control commands never launch it
 4  `dictation start --print`, `dictation stop --print`, or `hex transcribe` heard no speech (code `no-speech`); nothing printed
-130  `hex transcribe` or `hex model install` ended by Ctrl-C; nothing printed
+130  `hex transcribe` ended by Ctrl-C; nothing printed
 ```
 
 ## Transport
@@ -664,16 +572,16 @@ audio/wav`. The route answers each piece's transcript
 (`{"transcript": "…", "durationMs": …}`) or a code such as
 `model-not-ready`, `unsupported-audio`, `queue-full`, or `resource-exhausted`.
 
-## Wire format (version 6)
+## Wire format (version 7)
 
 Requests are flat objects tagged by `command` (kebab-case):
 
 ```json
-{"version": 6, "command": "meeting-record", "title": "Design sync"}
-{"version": 6, "command": "settings-set", "key": "sound_effects", "value": "off"}
-{"version": 6, "command": "dictation", "action": "start"}
-{"version": 6, "command": "dictation", "action": "start", "print": true}
-{"version": 6, "command": "dictation", "action": "stop", "print": true}
+{"version": 7, "command": "meeting-record", "title": "Design sync"}
+{"version": 7, "command": "settings-set", "key": "sound_effects", "value": "off"}
+{"version": 7, "command": "dictation", "action": "start"}
+{"version": 7, "command": "dictation", "action": "start", "print": true}
+{"version": 7, "command": "dictation", "action": "stop", "print": true}
 ```
 
 ```ts
@@ -705,31 +613,26 @@ it sends the WAV itself to `POST /transcriptions` (see Transport above).
 Replies are tagged by `status`:
 
 ```json
-{"version": 6, "status": "done", "message": "Recording “Design sync”; …", "changed": true,
+{"version": 7, "status": "done", "message": "Recording “Design sync”; …", "changed": true,
   "id": "1790000500000-1002"}
-{"version": 6, "status": "error", "code": "feature-off", "message": "Meetings are off; …"}
-{"version": 6, "status": "settings", "settings": [{"key": "sound_effects", "value": true,
+{"version": 7, "status": "error", "code": "feature-off", "message": "Meetings are off; …"}
+{"version": 7, "status": "settings", "settings": [{"key": "sound_effects", "value": true,
   "kind": "bool", "writable": true, "about": "Play recording and error tones"}]}
-{"version": 6, "status": "models", "models": [{"id": "parakeet_v3", "name": "…",
-  "languages": ["en", "…"], "size": "…", "installed": true, "selected": true,
-  "streams": true, "vocabulary": "bias", "supports_recognition_hints": false,
-  "source": "hex", "supports_language_detection": true, "accepts_language_hint": false,
-  "realtime": 33.0, "architecture": "parakeet"}]}
-{"version": 6, "status": "vocabulary", "entries": [{"term": "OpenCode",
+{"version": 7, "status": "vocabulary", "entries": [{"term": "OpenCode",
   "sounds_like": ["open code"]}, {"term": "Rune"}]}
-{"version": 6, "status": "scrawl-capture", "changed": true, "state": "idle",
+{"version": 7, "status": "scrawl-capture", "changed": true, "state": "idle",
   "bundle": "…/captures/1792933491953.scrawl", "elapsed_ms": null,
   "finishing": ["…/captures/1792933491953.scrawl"], "last": null}
-{"version": 6, "status": "scrawl-captures", "captures": [{"id": "1792933491953.scrawl",
+{"version": 7, "status": "scrawl-captures", "captures": [{"id": "1792933491953.scrawl",
   "bundle": "…", "created_at_ms": 1792933491953, "duration_ms": 4000, "mode": "window",
   "app": "Brave", "words": 12, "sent_to": {"session": "ses_…", "title": "Hex"},
   "queued": false}]}
-{"version": 6, "status": "scrawl-capture-detail", "id": "…", "…": "the list's fields",
+{"version": 7, "status": "scrawl-capture-detail", "id": "…", "…": "the list's fields",
   "window_title": "…", "transcript": "…", "note": null, "missing_transcript": null,
   "marks": 2, "keyframes": 3, "video": "…/video.mp4", "audio": null,
   "contact_sheet": "…/contact-sheet.jpg"}
-{"version": 6, "status": "scrawl-capture-route", "explanation": "Capture   …"}
-{"version": 6, "status": "transcript", "text": "Ship it."}
+{"version": 7, "status": "scrawl-capture-route", "explanation": "Capture   …"}
+{"version": 7, "status": "transcript", "text": "Ship it."}
 ```
 
 `done.changed` is `false` when the command found things already so ("Already
@@ -741,13 +644,13 @@ recording", "The window isn't open"). Setting `kind` is one of `bool`,
 
 ```json
 {
-  "version": 6, "status": "status",
+  "version": 7, "status": "status",
   "app_version": "2.3.1", "pid": 31708, "memory_footprint_bytes": 412000000,
   "listener": {"running": true, "status": "Listening"},
   "capture": {"state": "idle", "recording": null, "pending_jobs": 0},
   "meeting": {"state": "recording", "id": "1790000500000-1002", "title": "Design sync",
               "elapsed_seconds": 723},
-  "model": {"id": "parakeet_v3", "name": "…", "language": "en", "installed": true,
+  "model": {"id": "soniox", "name": "Soniox", "language": "en", "installed": true,
             "preparing": null, "downloaded_bytes": 0, "error": null,
             "backend": {"kind": "vulkan", "device": "AMD Radeon RX 9060 XT",
                         "crash_fallback": false},
@@ -844,13 +747,10 @@ meeting-not-finished   `meeting-retranscribe` on a meeting neither finished nor 
 meeting-audio-gone     `meeting-retranscribe` on a meeting whose WAV tracks are gone
 no-previous-transcript `meeting-restore-transcript` with nothing replaced to restore
 not-running            `meeting-retranscribe-cancel` with no run for that meeting
-unknown-model          no such model id (`hex model list`)
-model-unavailable      an imported model that is missing, changed, or behind its Labs toggle,
-                       or one `hex transcribe` named that isn't downloaded or ready
-not-installed          `model use` on a model that isn't downloaded (`hex model install`)
+api-key-missing        no Soniox API key is saved (Settings › General, or `hex key set`)
 feature-off            the command needs an opt-in that is off (Meetings)
 disabled               a Labs toggle the command needs is off (the message names it)
-not-ready              Hex is waiting for setup (permissions or the dictation model)
+not-ready              Hex is waiting for setup (permissions or the Soniox API key)
 meeting-active         quit/restart while a meeting records, stops, or transcribes (pass --force)
 busy                   something is in progress (recording, a meeting stopping or
                        transcribing, a full queue), or the listener couldn't confirm
@@ -876,44 +776,9 @@ an unsaved edit.
 
 `hex settings apply <file|->` reads one JSON object of key to value and applies
 it all or none: undeclared settings keep their values, and dependent keys may
-come in any order. `transcription.model` and `transcription.language` are
-selected, never downloaded. With Hex running the values are saved and adopted
+come in any order. With Hex running the values are saved and adopted
 live as `set`; with it stopped they are written to `settings.json` under the
 service lock (Linux), waiting up to 35 s for a Hex that holds it.
-
-On macOS, Windows, and Linux on X11, `keyboard_model_switching.enabled` opts
-into switching the shared speech-model picker on keyboard input-source changes.
-The JSON setting `keyboard_model_switching.mappings` maps enabled input-source
-IDs to a model and a language it supports, for example
-`{"com.apple.keylayout.Spanish":{"model":"parakeet_v3","language":"es"}}`.
-Source IDs are macOS input-source IDs, Windows keyboard layout handles
-(`04190419` for Russian), or X11 XKB layouts (`ru`, `de(neo)`). Omit a source
-for "Don't switch"; Apple Speech can't be mapped. Automatic switches load
-installed models only; they never download them. A due switch waits while a
-dictation or a meeting records, so a call keeps the model it started with.
-Enabling or editing the active mapping applies it; launching Hex does not
-reapply it. Wayland has no general
-protocol for the active layout, so there Hex keeps the settings but does not
-observe input-source changes or show these controls.
-
-On macOS and Windows, `labs.app_model_switching` opts into switching the
-shared speech-model picker per dictation mode. Each mode, Global included, may
-carry `speech`, a model and a language it supports, for example
-`{"model":"parakeet_v3","language":"es"}` in
-`dictation_processing.default_mode` or `dictation_processing.modes[]`; omit it
-for "Don't switch". When the app in front changes, Hex matches the mode by
-application, waits 300 ms, then prepares its choice through the same
-installed-only path as a manual pick; it never downloads a model and a
-dictation or meeting recording holds a due switch until it is idle, so a call
-keeps the model it started with. Matching is by application on
-both macOS and Windows, and a mode's website rules are ignored, so a mode
-chosen only by website never switches. Hex's own window, and a moment with no
-app in front, are ignored: they neither schedule nor cancel a switch, so
-enabling the lab while Hex is in front applies nothing until you next focus
-another app. Editing a mode's choice applies when you next focus an app whose
-mode carries it. With keyboard switching also on, the switch that is due
-later wins, and an app switch wins a tie in the same tick. Linux does not
-support this lab.
 
 - Booleans take `on`/`off`, `true`/`false`, `yes`/`no`, or `1`/`0`.
 - Optional settings take `none` to clear them.
@@ -982,10 +847,7 @@ support this lab.
 - **Labs › Remote dictation** (`labs.remote_dictation`, CLI
   `remote-dictation`) gates the Remote dictation row and remote routing
   (`remote_transcription.*` keys remain ordinary settings that can be read
-  and written with the lab off). Local speech (`transcription`) and remote
-  dictation coexist: General always shows the local Speech model and language
-  rows, and choosing a local model never turns `use_for.dictation` off.
-  Turning the lab off returns all dictation and Annotate routing to local while
+  and written with the lab off). Turning the lab off returns all dictation and Annotate routing to Soniox while
   preserving the saved remote backend, model selections, sign-in, and
   `use_for` flags; turning it back on restores them.
   - `remote_transcription.backend` takes `console` (default), `custom`,
@@ -997,17 +859,13 @@ support this lab.
     `use_for.dictation` is true; full Annotate captures (including replay) use
     it only when those conditions hold for `use_for.annotate` and
     `DisableAnnotate` is not set. An unconfigured or signed-out active remote
-    route fails explicitly, never falling back to local.
+    route fails explicitly, never falling back to Soniox.
   - Annotate image input is optional: if the selected backend/model does not
     accept images, Annotate sends audio-only to the remote model (no error and
-    no silent local fallback). Meetings, `/transcriptions`, `/streams`,
+    no silent fallback). Meetings, `/transcriptions`,
     drop-transcribe, `hex transcribe`, Screenshots/standalone clips, phone
-    captures, and History's local Transcribe again always stay local.
-  - Remote dictation skips Silero VAD (keeping the pure-math LevelGate) and
-    CleanupTagger; switching dictation to remote parks the local engine to free
-    VRAM and cancels in-flight local preparation, while Meetings and
-    `/streams` lazily reload it when needed. `labs.local_ocr` is strictly
-    local-only and never adds OCR context to remote requests.
+    captures, and History's Transcribe again always use Soniox.
+  - Remote dictation keeps the pure-math LevelGate and skips CleanupTagger.
   - OpenCode Console: `remote_transcription.console.provider_key`,
     `remote_transcription.console.model_id`,
     `remote_transcription.console.variant`, and
@@ -1160,9 +1018,9 @@ support this lab.
   transcript, notes, summary, and Markdown stay; a meeting whose final
   transcript is missing keeps its WAVs. `none` follows
   `meetings.retention`.
-- `transcription.model` and `transcription.language` are read-only here: use
-  `hex model use`. `transcription_recents` and `meetings.calendar.connected`
-  are read-only (connecting a calendar asks macOS for access from Settings).
+- `transcription.model` is read-only: Hex transcribes only with Soniox.
+  `meetings.calendar.connected` is read-only (connecting a calendar asks macOS
+  for access from Settings).
 
 `recording_audio_behavior` also accepts `duck` (Lower audio): macOS and Linux
 lower the default output, Windows lowers other apps' audio sessions.

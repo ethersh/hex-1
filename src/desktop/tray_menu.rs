@@ -9,19 +9,6 @@ use crate::app_settings::{
     remote_readiness, remote_transcription_enabled,
 };
 use crate::desktop::i18n::tr;
-use crate::transcription::models::{
-    ModelDefinition, TranscriptionModelId, all_models, language_name,
-};
-
-/// One downloaded model in a menu's model picker.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ModelMenuEntry {
-    pub(crate) model: TranscriptionModelId,
-    pub(crate) title: String,
-    pub(crate) selected: bool,
-    pub(crate) enabled: bool,
-}
-
 /// The tray's Remote dictation row: a remote backend has no
 /// `TranscriptionModelId`, so the menu names its backend, model, and
 /// readiness on its own.
@@ -70,35 +57,6 @@ pub(crate) fn remote_menu_entry(
 pub(crate) fn remote_menu_entry_for(settings: &AppSettings) -> Option<RemoteMenuEntry> {
     remote_dictation_available(settings)
         .then(|| remote_menu_entry(settings, remote_readiness(settings)))
-}
-
-/// The available models `installed` reports downloaded, each with its
-/// remembered language. None can be picked while one is `preparing`; while
-/// remote dictation runs, no local model is checked.
-pub(crate) fn model_menu_entries(
-    settings: &AppSettings,
-    preparing: bool,
-    installed: impl Fn(&ModelDefinition, &str) -> bool,
-) -> Vec<ModelMenuEntry> {
-    let remote = remote_transcription_enabled(settings);
-    all_models()
-        .into_iter()
-        .filter(|model| model.available())
-        .filter_map(|model| {
-            let selection = settings.transcription_for_model(model.id);
-            installed(&model, &selection.language).then(|| {
-                let saved = model.id == settings.transcription.model;
-                let selected = saved && !remote;
-                let enabled = !preparing && (!saved || remote);
-                ModelMenuEntry {
-                    model: model.id,
-                    title: format!("{} · {}", model.name, language_name(&selection.language)),
-                    selected,
-                    enabled,
-                }
-            })
-        })
-        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -377,83 +335,9 @@ mod tray {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
-    use crate::transcription::models::TranscriptionSelection;
-
-    #[test]
-    fn model_menu_only_lists_downloaded_models_with_their_remembered_language() {
-        let mut settings = AppSettings::default();
-        settings.remember_transcription(TranscriptionSelection {
-            model: TranscriptionModelId::WhisperLargeV3Turbo,
-            language: "fr".into(),
-        });
-        settings.remember_transcription(TranscriptionSelection::default());
-        let installed = |model: &ModelDefinition, _: &str| {
-            matches!(
-                model.id,
-                TranscriptionModelId::ParakeetUnifiedEnglish
-                    | TranscriptionModelId::WhisperLargeV3Turbo
-            )
-        };
-        let entries = model_menu_entries(&settings, false, installed);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].title, "Parakeet Unified English · English");
-        assert!(entries[0].selected);
-        assert!(!entries[0].enabled);
-        assert_eq!(entries[1].title, "Whisper large-v3-turbo · French");
-        assert!(!entries[1].selected);
-        assert!(entries[1].enabled);
-        let preparing = model_menu_entries(&settings, true, installed);
-        assert!(preparing.iter().all(|entry| !entry.enabled));
-        assert!(
-            preparing[0].selected,
-            "preparing must not mark the candidate selected"
-        );
-        assert!(model_menu_entries(&settings, false, |_, _| false).is_empty());
-    }
-
-    #[test]
-    fn a_local_model_stays_clickable_while_remote_dictates() {
-        let mut settings = AppSettings::default();
-        settings.remember_transcription(TranscriptionSelection::default());
-        let installed = |model: &ModelDefinition, _: &str| {
-            matches!(
-                model.id,
-                TranscriptionModelId::ParakeetUnifiedEnglish
-                    | TranscriptionModelId::WhisperLargeV3Turbo
-            )
-        };
-        let local = model_menu_entries(&settings, false, installed);
-        let saved = local
-            .iter()
-            .find(|entry| entry.model == settings.transcription.model)
-            .expect("the saved local model is installed");
-        assert!(saved.selected, "Local checks the saved local model");
-        assert!(!saved.enabled, "the saved local model is already in use");
-
-        settings.labs.remote_dictation = true;
-        settings.remote_transcription.backend =
-            crate::app_settings::RemoteTranscriptionBackend::Console;
-        settings.remote_transcription.use_for.dictation = true;
-        let console = model_menu_entries(&settings, false, installed);
-        let saved = console
-            .iter()
-            .find(|entry| entry.model == settings.transcription.model)
-            .expect("the saved local model is installed");
-        assert!(
-            console.iter().all(|entry| !entry.selected),
-            "remote dictation must not leave a local model checked"
-        );
-        assert!(saved.enabled, "the retained local model stays clickable");
-        assert!(
-            model_menu_entries(&settings, true, installed)
-                .iter()
-                .all(|entry| !entry.enabled),
-            "a preparation still disables every local row"
-        );
-    }
 
     #[cfg(not(target_os = "macos"))]
     #[test]

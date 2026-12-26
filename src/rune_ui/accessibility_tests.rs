@@ -282,11 +282,11 @@ fn settings_switches_say_whether_they_are_on() {
 #[test]
 fn choices_name_what_they_choose_and_read_their_value() {
     let rt = runtime("portal");
-    let model = node(&rt, "transcription-control");
-    assert_eq!(name(&model), "Speech model");
+    let key = node(&rt, "soniox-key-control");
+    assert_eq!(name(&key), "Soniox API key");
     assert_eq!(
-        a11y_value(&rt, "transcription-control").as_deref(),
-        Some("Parakeet Unified English")
+        a11y_value(&rt, "soniox-key-control").as_deref(),
+        Some("Saved")
     );
     let microphone = node(&rt, "microphone-control");
     assert_eq!(name(&microphone), "Microphone");
@@ -343,15 +343,15 @@ fn the_sounds_sheet_lists_rise_and_fall_with_its_lab() {
     assert!(rt.find("set-classic/check/mark").is_none());
 }
 
-/// The model picker is a dialog named by its title, the only part of the
+/// The API key sheet is a dialog named by its title, the only part of the
 /// window a screen reader reaches while it is open.
 #[test]
-fn the_model_picker_is_a_named_modal_dialog() {
+fn the_api_key_sheet_is_a_named_modal_dialog() {
     let mut rt = runtime("portal");
-    assert!(rt.accessibility_action("transcription-control", Action::Click, None));
+    assert!(rt.accessibility_action("soniox-key-control", Action::Click, None));
     settle(&mut rt);
-    assert!(rt.state.is_modal(Modal::Picker));
-    let picker = node(&rt, "transcription-picker");
+    assert!(rt.state.is_modal(Modal::ApiKey));
+    let picker = node(&rt, "soniox-key-dialog");
     assert_eq!(picker["role"], "dialog");
     assert!(!name(&picker).is_empty());
     assert!(states(&picker).contains(&"modal"), "{picker}");
@@ -360,7 +360,7 @@ fn the_model_picker_is_a_named_modal_dialog() {
         !nodes(&tree)
             .iter()
             .any(|(_, node)| node["key"] == "nav-general"),
-        "the window behind the picker leaves the tree"
+        "the window behind the sheet leaves the tree"
     );
 }
 
@@ -377,7 +377,7 @@ fn settings_reopened_sends_its_whole_tree_to_the_new_adapter() {
         .service(&mut rt, "Hex")
         .expect("the first window's tree");
     assert!(opened.tree.is_some());
-    assert!(rt.accessibility_action("transcription-control", Action::Click, None));
+    assert!(rt.accessibility_action("soniox-key-control", Action::Click, None));
     settle(&mut rt);
     assert!(
         first
@@ -409,7 +409,7 @@ fn settings_reopened_sends_its_whole_tree_to_the_new_adapter() {
         update
             .nodes
             .iter()
-            .any(|(_, node)| node.author_id() == Some("transcription-control")),
+            .any(|(_, node)| node.author_id() == Some("soniox-key-control")),
         "the reopened window shows Settings"
     );
 }
@@ -417,6 +417,10 @@ fn settings_reopened_sends_its_whole_tree_to_the_new_adapter() {
 #[test]
 fn airpods_direct_capture_lab_switch_is_off_by_default_and_flips_through_accessibility() {
     let mut rt = runtime("linux-labs");
+    // A group with no lab on starts folded.
+    let groups = &mut rt.state.settings.labs.groups;
+    groups.insert("dictation".into(), true);
+    settle(&mut rt);
     assert!(!rt.state.settings.labs.airpods_direct_capture);
     let row = node(&rt, "lab-airpods-direct-capture");
     assert_eq!(row["role"], "switch");

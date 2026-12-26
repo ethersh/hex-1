@@ -105,7 +105,6 @@ enum Target {
     CaptureReplay,
     PasteLast,
     /// Labs › Model switch shortcut.
-    ModelSwitch,
     /// Labs › Meeting shortcut.
     Meeting,
     /// Labs › Translate's hold shortcut.
@@ -131,7 +130,6 @@ impl Target {
             Self::Capture => "annotate",
             Self::CaptureReplay => "annotate-replay",
             Self::PasteLast => "paste-last",
-            Self::ModelSwitch => "model-switch",
             Self::Meeting => "meeting",
             Self::Translate => "translate",
             Self::Screenshot => "screenshot",
@@ -197,7 +195,6 @@ fn chords(hotkeys: RuntimeHotkeys, screenshots: ScreenshotHotkeys) -> Vec<Chord>
         (Target::Capture, hotkeys.capture),
         (Target::CaptureReplay, hotkeys.capture_replay),
         (Target::PasteLast, hotkeys.paste_last),
-        (Target::ModelSwitch, hotkeys.model_switch),
         (Target::Meeting, hotkeys.meeting),
         (Target::Translate, hotkeys.translate),
         (Target::Screenshot, screenshots.shot),

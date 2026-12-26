@@ -176,15 +176,9 @@ pub fn available() -> bool {
     crate::labs::meeting_retranscribe() && crate::app_settings::meetings_enabled()
 }
 
-/// The languages a run can choose for `model`, dictation's: Auto when it
-/// detects the language, then the ones it supports. `None` when it takes no
-/// hint, so it hears the language itself.
-pub fn choices_for(
-    model: crate::transcription::models::TranscriptionModelId,
-) -> Option<Vec<&'static str>> {
-    let model = crate::transcription::models::definition(model);
-    let choices = model.language_choices();
-    (model.accepts_language_hint && choices.len() > 1).then_some(choices)
+/// The languages a run can choose: Auto, then every one Soniox hears.
+pub fn choices() -> Vec<&'static str> {
+    crate::transcription::models::language_choices()
 }
 
 /// Meeting `id`'s run, or its last failure.
@@ -216,7 +210,7 @@ pub fn has_previous(directory: &Path) -> bool {
 }
 
 /// Starts transcribing finished or failed meeting `id` again on a worker, in
-/// `language` (a code from [`choices_for`]) or dictation's own.
+/// `language` (a code from [`choices`]) or dictation's own.
 /// Returns once it is under way; [`progress`] follows it.
 pub fn start(id: &str, language: Option<String>) -> Result<(), Refusal> {
     if !available() {
@@ -224,14 +218,13 @@ pub fn start(id: &str, language: Option<String>) -> Result<(), Refusal> {
     }
     let (_, mut selection) = crate::app_settings::transcription_selection();
     if let Some(language) = &language {
-        if !choices_for(selection.model).is_some_and(|choices| choices.contains(&language.as_str()))
-        {
+        if !choices().contains(&language.as_str()) {
             return Err(Refusal::Language);
         }
         selection.language.clone_from(language);
     }
-    let model = crate::transcription::models::validate(&selection).map_err(|_| Refusal::Model)?;
-    if !crate::transcription::models::is_installed(&model, &selection.language) {
+    crate::transcription::models::validate(&selection).map_err(|_| Refusal::Model)?;
+    if !crate::soniox::key::is_saved() {
         return Err(Refusal::Model);
     }
     if super::recording() {

@@ -556,11 +556,6 @@ impl Hotkeys {
             self.begin_capture(shortcut, raw);
             return (raw, None);
         }
-        // Labs › Model switch shortcut: it switches no capture, so it never
-        // takes the active one; its own action does the swap.
-        if action == HotkeyAction::ModelSwitch {
-            return (false, None);
-        }
         if self
             .active
             .as_ref()
@@ -581,7 +576,6 @@ impl Hotkeys {
             }
             HotkeyAction::PasteLast
             | HotkeyAction::Meeting
-            | HotkeyAction::ModelSwitch
             | HotkeyAction::Cancel
             | HotkeyAction::CancelShortcut => {
                 if let Some(print) = active.print {
@@ -633,11 +627,10 @@ impl Hotkeys {
                 Some(HotkeyAction::Start) if others_recording => {
                     machine.suspend();
                 }
-                // Every machine carries the shared Paste Last and model switch
+                // Every machine carries the shared Paste Last and meeting
                 // keys; one action is enough.
-                Some(
-                    HotkeyAction::PasteLast | HotkeyAction::ModelSwitch | HotkeyAction::Meeting,
-                ) if shortcut != Shortcut::Dictation => {}
+                Some(HotkeyAction::PasteLast | HotkeyAction::Meeting)
+                    if shortcut != Shortcut::Dictation => {}
                 Some(action) => actions.push((shortcut, action)),
                 None => {}
             }

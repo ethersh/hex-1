@@ -78,23 +78,16 @@ pub(super) const SCENES: &[Scene] = &[
     ("chinese-dictation", |ui| {
         *ui = portal_fixture();
         ui.settings.transcription = crate::transcription::models::TranscriptionSelection {
-            model: TranscriptionModelId::Qwen3Asr06B,
             language: "zh".into(),
+            ..Default::default()
         };
-        ui.picker.installed = Some(vec![TranscriptionModelId::Qwen3Asr06B]);
     }),
-    // Labs › Only my languages: Whisper on Auto picks between English and
-    // Spanish; the menu offers the rest of its languages.
-    ("auto-languages", |ui| {
-        auto_languages(ui, TranscriptionModelId::WhisperLargeV3Turbo)
-    }),
+    // Labs › Only my languages: Auto picks between English and
+    // Spanish; the menu offers the rest.
+    ("auto-languages", |ui| auto_languages(ui)),
     ("auto-languages-menu", |ui| {
-        auto_languages(ui, TranscriptionModelId::WhisperLargeV3Turbo);
+        auto_languages(ui);
         ui.open = Some(Menu::Pick("auto-languages"));
-    }),
-    // Parakeet v3 takes no language, so the row says it blocks other alphabets.
-    ("auto-languages-script", |ui| {
-        auto_languages(ui, TranscriptionModelId::ParakeetV3)
     }),
     ("menus", |ui| {
         *ui = portal_fixture();
@@ -295,17 +288,6 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.dictation_style_choice = crate::app_settings::DictationStyle::Notes;
         ui.pane = Pane::Output;
     }),
-    // Parakeet v3 on Auto doesn't say which language it heard:
-    // Clean up what I say's switch shows off and disabled, and a note under
-    // its card says why.
-    ("output-cleanup-blocked", |ui| {
-        *ui = portal_fixture();
-        output::fixture(ui);
-        ui.settings.transcription.model =
-            crate::transcription::models::TranscriptionModelId::ParakeetV3;
-        ui.settings.transcription.language = crate::transcription::models::AUTO_LANGUAGE.into();
-        ui.pane = Pane::Output;
-    }),
     ("modes", |ui| {
         *ui = portal_fixture();
         modes::fixture(ui);
@@ -338,55 +320,23 @@ pub(super) const SCENES: &[Scene] = &[
         ui.open = Some(Menu::Transformations);
         ui.pane = Pane::Modes;
     }),
-    ("picker", |ui| {
+    // No API key saved: General says so, and its sheet.
+    ("api-key-missing", |ui| {
         *ui = portal_fixture();
-        picker::fixture(ui, None);
+        ui.picker.api_key.saved = Some(false);
     }),
-    ("picker-downloading", |ui| {
+    ("api-key", |ui| {
         *ui = portal_fixture();
-        picker::fixture(ui, Some(TranscriptionModelId::CohereTranscribe));
+        ui.picker.api_key.saved = Some(false);
+        api_key::open(ui);
     }),
-    // Labs › Parakeet Ultra: its card's details, credit, and published
-    // benchmarks (lists Ultra only where the saved settings turn it on).
-    ("picker-parakeet-ultra", |ui| {
-        *ui = portal_fixture();
-        picker::parakeet_ultra_fixture(ui);
+    ("mac-api-key", |ui| {
+        *ui = mac_fixture();
+        api_key::open(ui);
     }),
-    // Every model, with the full list's Add model file….
-    ("picker-custom-models", |ui| {
-        *ui = portal_fixture();
-        picker::all_fixture(ui);
-    }),
-    // Found on this computer: Parakeet v3's exact file and an untested Whisper.
-    ("picker-found", |ui| {
-        *ui = portal_fixture();
-        ui.found.models = found::fixture();
-        picker::all_fixture(ui);
-    }),
-    // Japanese saved: Japanese models compared, Granite Speech downloading.
-    ("picker-japanese", |ui| {
-        *ui = portal_fixture();
-        picker::japanese_fixture(ui, Some(TranscriptionModelId::GraniteSpeech5));
-    }),
-    // Every model: the English-only ones fold away and switch the language.
-    ("picker-japanese-all", |ui| {
-        *ui = portal_fixture();
-        picker::japanese_fixture(ui, None);
-        (ui.picker.view, ui.picker.others_open) = (picker::View::All, true);
-    }),
-    // Parakeet chosen over Japanese: Settings names the language change.
-    ("language-fallback", |ui| {
-        *ui = portal_fixture();
-        ui.picker.fallback = Some(picker::LanguageFallback {
-            model: TranscriptionModelId::ParakeetUnifiedEnglish,
-            from: "ja".into(),
-        });
-    }),
-    // Whisper's languages open below the model.
+    // The languages open below the key.
     ("language-menu", |ui| {
         *ui = portal_fixture();
-        ui.settings.transcription.model = TranscriptionModelId::WhisperLargeV3Turbo;
-        ui.picker.installed = Some(vec![TranscriptionModelId::WhisperLargeV3Turbo]);
         ui.open = Some(Menu::Pick("transcription-language"));
     }),
     ("shortcut-mode", shortcut_mode::scene_modifier),
@@ -424,33 +374,23 @@ pub(super) const SCENES: &[Scene] = &[
             },
         );
     }),
-    // The first run on Linux (Windows is the same window): setting up Hex
-    // with nothing found, the model step with models found here, the demo,
-    // waiting for the model, the practice game, and Hex is ready.
-    ("onboarding", |ui| {
-        first_run(ui, FirstRun::Fresh, Page::Download)
+    // The first run on Linux (Windows is the same window): the API key,
+    // the demo, waiting for the key, the practice game, and Hex is ready.
+    ("onboarding", |ui| first_run(ui, FirstRun::Fresh, Page::Key)),
+    // Set up later, then Settings with no key.
+    ("onboarding-no-key", |ui| {
+        first_run(ui, FirstRun::Fresh, Page::Key);
+        onboarding_kit::live::continue_without_key(ui);
     }),
-    ("onboarding-download-failed", |ui| {
-        first_run(ui, FirstRun::Failed, Page::Download)
-    }),
-    // Continue without a model after it, then Settings with no model.
-    ("onboarding-no-model", |ui| {
-        first_run(ui, FirstRun::Failed, Page::Download);
-        onboarding_kit::live::continue_without_model(ui);
-    }),
-    ("onboarding-model-found", found::listed),
-    ("onboarding-model-found-downloading", found::loading),
-    ("onboarding-model-found-recommended", found::present),
-    ("onboarding-model-found-back", found::chosen),
     ("onboarding-demo", |ui| {
-        first_run(ui, FirstRun::Downloading, Page::Demo)
+        first_run(ui, FirstRun::Ready, Page::Demo)
     }),
     ("onboarding-waiting", |ui| {
-        first_run(ui, FirstRun::Downloading, Page::Waiting)
+        first_run(ui, FirstRun::Fresh, Page::Waiting)
     }),
     // "Watch another one": the first sketch, after its second reply.
     ("onboarding-sketch", |ui| {
-        first_run(ui, FirstRun::Downloading, Page::Waiting);
+        first_run(ui, FirstRun::Fresh, Page::Waiting);
         onboarding_kit::sketch_fixture(ui, 11.0);
     }),
     // GNOME and KDE on Wayland: why the desktop asks before the first paste.
@@ -470,7 +410,7 @@ pub(super) const SCENES: &[Scene] = &[
         ui.host = platform::PlatformHost::Fixture(Vec::new());
         ui.platform.permissions.microphone =
             crate::desktop::onboarding::PermissionState::NeedsSettings;
-        onboarding::fixture(ui, crate::desktop::onboarding::Step::Setup, true);
+        onboarding::fixture(ui, crate::desktop::onboarding::Step::Setup);
         onboarding_kit::live::fixture(ui, Page::Permissions);
     }),
     // macOS and Windows surfaces, from preview data (see `platform`).
@@ -583,53 +523,6 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         ui.settings.recording_audio_behavior = crate::app_settings::RecordingAudioBehavior::Duck;
     }),
-    ("mac-input-source-models", |ui| {
-        use crate::app_settings::KeyboardModelChoice;
-        *ui = mac_fixture();
-        ui.advanced = vec![Pane::General];
-        ui.settings.keyboard_model_switching.enabled = true;
-        ui.settings.keyboard_model_switching.mappings = [
-            (
-                "com.apple.keylayout.ABC",
-                TranscriptionModelId::ParakeetUnifiedEnglish,
-                "en",
-            ),
-            (
-                "com.apple.keylayout.RussianWin",
-                TranscriptionModelId::ParakeetV3,
-                "ru",
-            ),
-        ]
-        .into_iter()
-        .map(|(id, model, language)| {
-            (
-                id.into(),
-                KeyboardModelChoice {
-                    model,
-                    language: language.into(),
-                },
-            )
-        })
-        .collect();
-        ui.platform.input_sources = [
-            ("com.apple.keylayout.ABC", "ABC", "en"),
-            ("com.apple.keylayout.RussianWin", "Russian - PC", "ru"),
-            ("com.apple.keylayout.Spanish", "Spanish", "es"),
-        ]
-        .into_iter()
-        .map(
-            |(id, name, language)| crate::transcription::keyboard_model_switching::InputSource {
-                id: id.into(),
-                name: name.into(),
-                languages: vec![language.into()],
-            },
-        )
-        .collect();
-        ui.picker.installed = Some(vec![
-            TranscriptionModelId::ParakeetUnifiedEnglish,
-            TranscriptionModelId::ParakeetV3,
-        ]);
-    }),
     // The sound sets sheet at rest, then Wood's dictation playing with the
     // sounds off.
     ("sound-sets", |ui| {
@@ -718,28 +611,6 @@ pub(super) const SCENES: &[Scene] = &[
             agent_card::Copied::Mcp,
         );
         agent_card::open(ui);
-    }),
-    // Cohere ignores the list: the row and the sheet say so.
-    ("vocabulary-unused", |ui| {
-        *ui = portal_fixture();
-        ui.settings.transcription.model = TranscriptionModelId::CohereTranscribe;
-        ui.picker.installed = Some(vec![TranscriptionModelId::CohereTranscribe]);
-        vocabulary::fixture(ui, true);
-    }),
-    // Whisper reads only the terms that fit its prompt: the sheet says how many.
-    ("vocabulary-budget", |ui| {
-        *ui = portal_fixture();
-        ui.settings.transcription.model = TranscriptionModelId::WhisperLargeV3Turbo;
-        ui.picker.installed = Some(vec![TranscriptionModelId::WhisperLargeV3Turbo]);
-        vocabulary::fixture(ui, true);
-        let entries: Vec<_> = (1..=52)
-            .map(|n| crate::dictation::vocabulary::VocabularyEntry {
-                term: format!("Project codename {n}"),
-                sounds_like: Vec::new(),
-            })
-            .collect();
-        ui.settings.vocabulary = entries;
-        ui.vocabulary.reload(&ui.settings.vocabulary);
     }),
     ("mac-settings-recording", |ui| {
         *ui = mac_fixture();
@@ -1136,12 +1007,6 @@ pub(super) const SCENES: &[Scene] = &[
         labs_with_some_on(ui);
         ui.lab_store.search = rune::TextEdit::new("paste".to_string());
     }),
-    // A lab's own settings on its card while it's on.
-    ("mac-labs-settings", |ui| {
-        labs_with_some_on(ui);
-        ui.settings.labs.unload_idle = true;
-        ui.lab_store.group = Some(crate::labs::Feature::UnloadIdle.group());
-    }),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-screenshots", labs::screenshots::scene),
     #[cfg(all(target_os = "macos", hex_capture))]
@@ -1281,7 +1146,6 @@ pub(super) const SCENES: &[Scene] = &[
     ("linux-labs", |ui| {
         *ui = portal_fixture();
         ui.platform.caps = platform::Capabilities::LINUX;
-        ui.settings.labs.skip_pauses = true;
         ui.settings.labs.typed_text = true;
         ui.labs_open = true;
     }),
@@ -1329,10 +1193,10 @@ pub(super) const SCENES: &[Scene] = &[
             key: None,
         };
     }),
-    // The first run on macOS: setting up Hex, each permission state, the
+    // The first run on macOS: the API key, each permission state, the
     // practice game, and Hex is ready.
     ("mac-onboarding", |ui| {
-        mac_first_run(ui, onboarding::MacStep::Setup, Page::Download)
+        mac_first_run(ui, onboarding::MacStep::Setup, Page::Key)
     }),
     ("mac-onboarding-permissions", |ui| {
         mac_first_run(ui, onboarding::MacStep::Setup, Page::Permissions)

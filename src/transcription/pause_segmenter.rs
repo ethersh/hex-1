@@ -27,14 +27,6 @@ const PAUSE: Duration = Duration::from_millis(600);
 const LONG_PIECE: Duration = Duration::from_secs(8);
 const LONG_PIECE_PAUSE: Duration = Duration::from_millis(300);
 
-/// Dictation pause-chunking thresholds: short dictations (<5 s) stay on the
-/// single-clip path untouched, while longer dictations seal completed chunks at
-/// natural ≥650 ms pauses (or ≥480 ms once a piece reaches 18 s).
-const DICTATION_MINIMUM_PIECE: Duration = Duration::from_secs(5);
-const DICTATION_PAUSE: Duration = Duration::from_millis(650);
-const DICTATION_LONG_PIECE: Duration = Duration::from_secs(18);
-const DICTATION_LONG_PIECE_PAUSE: Duration = Duration::from_millis(480);
-
 /// Meeting chunking thresholds: cuts at natural ≥600 ms pauses after 3 s, and
 /// ≥480 ms pauses once a chunk reaches 8 s so brief mid-clause breaths do not
 /// split sentences before the chunker's 6..14 s soft-valley ceiling.
@@ -145,18 +137,6 @@ pub struct PauseSegmenter {
 }
 
 impl PauseSegmenter {
-    /// A segmenter tuned for dictations: leaves short dictations (<5 s)
-    /// whole and seals completed chunks at natural pauses so they can decode
-    /// offline while the speaker keeps talking.
-    pub fn for_dictation() -> Self {
-        Self::with_thresholds(
-            DICTATION_MINIMUM_PIECE,
-            DICTATION_PAUSE,
-            DICTATION_LONG_PIECE,
-            DICTATION_LONG_PIECE_PAUSE,
-        )
-    }
-
     /// A segmenter tuned for meeting tracks: raises the ≥8 s pause threshold
     /// to 480 ms so short mid-clause breaths wait for a sentence pause or the
     /// chunker's soft-valley ceiling.
@@ -352,41 +332,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn dictation_segmenter_keeps_short_dictations_whole_and_cuts_long_ones() {
-        let short = utterance(&[(4_000, 800), (4_000, 0)], -70.0);
-        let mut segmenter = PauseSegmenter::for_dictation();
-        let short_cuts: Vec<_> = short
-            .chunks(320)
-            .filter_map(|chunk| segmenter.push(chunk))
-            .collect();
-        assert!(
-            short_cuts.is_empty(),
-            "short dictations under 5 s must stay whole: {short_cuts:?}"
-        );
-
-        let medium = utterance(&[(5_200, 800), (2_000, 0)], -70.0);
-        let mut segmenter = PauseSegmenter::for_dictation();
-        let medium_cuts: Vec<_> = medium
-            .chunks(320)
-            .filter_map(|chunk| segmenter.push(chunk))
-            .collect();
-        assert_eq!(medium_cuts.len(), 1, "{medium_cuts:?}");
-        // 650 ms rounds up to 660 ms frames; the cut retains half that pause.
-        assert_eq!(ms(medium_cuts[0]), 5_530);
-
-        let long = utterance(&[(12_500, 800), (13_000, 800), (4_000, 0)], -70.0);
-        let mut segmenter = PauseSegmenter::for_dictation();
-        let long_cuts: Vec<_> = long
-            .chunks(320)
-            .filter_map(|chunk| segmenter.push(chunk))
-            .collect();
-        assert_eq!(long_cuts.len(), 2, "{long_cuts:?}");
-        // 650 ms rounds up to 660 ms frames; the cut retains half that pause.
-        assert_eq!(ms(long_cuts[0]), 12_830);
-        assert_eq!(ms(long_cuts[1]), 26_630);
-    }
-
-    #[test]
     fn meeting_segmenter_ignores_brief_breaths_and_syncs_piece_start() {
         // After an early 600 ms pause at 3.5 s that a meeting chunker defers
         // (< 6 s target), syncing `piece_start` back to 0 lets an 8.5 s piece
@@ -410,25 +355,5 @@ pub(crate) mod tests {
         // 3.5 + 0.6 + 4.4 + 0.36 + 1.5 = 10.36 s; 480 ms of the 500 ms pause
         // completes at 10.84 s, cutting at its midpoint 10.60 s.
         assert_eq!(ms(found[0]), 10_600);
-    }
-    #[test]
-    fn dictation_waits_for_clause_pauses_and_relaxes_after_eighteen_seconds() {
-        for (parts, expected) in [
-            (vec![(4_000, 800), (1_000, 0)], vec![]),
-            (vec![(5_200, 600), (1_000, 0)], vec![]),
-            (vec![(5_200, 660), (1_000, 0)], vec![5_530]),
-            (vec![(12_500, 600), (1_000, 0)], vec![]),
-            (vec![(12_500, 660), (1_000, 0)], vec![12_830]),
-            (vec![(18_500, 460), (1_000, 0)], vec![]),
-            (vec![(18_500, 480), (1_000, 0)], vec![18_740]),
-        ] {
-            let mut segmenter = PauseSegmenter::for_dictation();
-            let cuts: Vec<_> = utterance(&parts, -70.0)
-                .chunks(320)
-                .filter_map(|chunk| segmenter.push(chunk))
-                .map(ms)
-                .collect();
-            assert_eq!(cuts, expected, "{parts:?}");
-        }
     }
 }

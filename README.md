@@ -2,14 +2,19 @@
 
 <a href="https://opencode.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="https://opencode.ai/brand/badges/opencode-built-with-g-dark-20.svg"><img alt="Built with OpenCode" src="https://opencode.ai/brand/badges/opencode-built-with-g-light-20.svg" height="20" /></picture></a>
 
-Hex is local voice dictation for Mac, Windows and Linux. Hold a key, speak, and
-it pastes.
+Hex is voice dictation for Mac. Hold a key, speak, and it pastes.
+
+> This is a fork of [anomalyco/hex](https://github.com/anomalyco/hex) that sends
+> your speech to [Soniox](https://soniox.com) instead of running a model on your
+> computer. You need a Soniox API key. It is macOS only and never updates itself.
+> See [`docs/soniox.md`](docs/soniox.md). Other docs still describe upstream Hex
+> on Windows and Linux.
 
 ## How it works
 
 - hold the shortcut, speak, then let go
-- Hex transcribes on your device and pastes into whatever app you're in
-- the first run downloads a speech model; after that nothing leaves your machine
+- Soniox transcribes while you talk, and Hex pastes into whatever app you're in
+- the first run asks for your Soniox API key, which stays in the Keychain
 - experimental features live in Labs, at the bottom of the sidebar
 
 ## What it does
@@ -22,9 +27,8 @@ it pastes.
 - Output runs every dictation through steps you choose (word replacements,
   built-in cleanups, your own scripts, an optional OpenCode rewrite), with
   different steps per app or website
-- Vocabulary is one list of names Hex should know; Whisper and Qwen3-ASR read
-  it while transcribing, Parakeet models read it with Labs › Vocabulary help
-  on, and the OpenCode rewrite uses it
+- Vocabulary is one list of names Hex should know; Soniox and the OpenCode
+  rewrite both use it
 - Annotate records the screen while you draw and talk, on macOS, Linux and
   Windows (GNOME Wayland needs Labs › Annotate on GNOME)
 - Turn on Labs › Screenshots on macOS to save and copy a still image.
@@ -150,7 +154,7 @@ it pastes.
   for 30 seconds. Press the Copy Text shortcut again during that time to
   copy the recognized text.
 - an authenticated local API and the [TypeScript SDK](sdk/typescript/README.md)
-  transcribe with the same model, for your own tools
+  transcribe through Soniox too, for your own tools
 - Meetings records a call and writes the transcript on macOS, Windows and Linux (off by default)
 
 Output and History:
@@ -159,54 +163,13 @@ Output and History:
 
 <img src="docs/images/history.png" width="600" alt="Hex history: past dictations, a search field, and one entry's raw transcript, app, processing and model">
 
-## Speech models
+## Build and install
 
-Hex downloads one model the first time it runs and transcribes with it on your
-machine from then on. On an English system that's Parakeet Unified English: it
-writes while you talk, so the text is ready when you let go. Other languages
-start with the model recommended for them. That model also serves meetings and
-`hex transcribe`.
-
-Settings' picker offers more, among others:
-
-- Parakeet v3: 25 European languages, and it hears which one you speak
-- Cohere Transcribe 2: the fewest wrong words, in 14 languages, with auto-detect and word timing
-- Whisper large-v3-turbo: almost any language, and it reads your vocabulary
-- Qwen3-ASR 0.6B: Chinese and 29 more, and it reads your vocabulary
-- Nemotron 3.5 ASR: writes while you talk, in 27 languages
-- Granite Speech 5.0: IBM's model, seven languages, with punctuation
-- KoASR Nano 450M: Cohere 2.0 Nano, tuned for Korean mixed with English
-- one-language models: ivrit.ai Whisper for Hebrew, GigaAM v3 for Russian,
-  NB-Whisper for Norwegian, KB-Whisper for Swedish, QwenCleo-ASR for Egyptian
-  Arabic
-- more English models: Parakeet v2 and Underdog Bark 3.0
-
-Add a GGUF model of your own with "Add model file…" in the picker.
-
-## Downloads
-
-Stable is the current release. Dev is the newest build of `dev` and updates
-itself from the dev channel. The [changelog](https://anoma.ly/hex/changelog)
-says what each release changed.
-
-| Platform | Stable | Dev |
-| --- | --- | --- |
-| macOS (Apple silicon) | [DMG](https://anoma.ly/hex/download/macos-arm64-dmg) | [DMG](https://anoma.ly/hex/download/dev/macos-arm64-dmg) |
-| Windows x64 | [Installer](https://anoma.ly/hex/download/windows-x64-setup) | [Installer](https://anoma.ly/hex/download/dev/windows-x64-setup) |
-| Windows ARM64 | [Installer](https://anoma.ly/hex/download/windows-arm64-setup) | [Installer](https://anoma.ly/hex/download/dev/windows-arm64-setup) |
-| Linux x86_64 | [Executable](https://anoma.ly/hex/download/linux-x64) | [Executable](https://anoma.ly/hex/download/dev/linux-x64) |
-| Linux x86_64 (Debian, Ubuntu) | [.deb](https://anoma.ly/hex/download/linux-x64-deb) | [.deb](https://anoma.ly/hex/download/dev/linux-x64-deb) |
-| Linux x86_64 (Fedora, openSUSE) | [.rpm](https://anoma.ly/hex/download/linux-x64-rpm) | [.rpm](https://anoma.ly/hex/download/dev/linux-x64-rpm) |
-| Linux ARM64 | [Executable](https://anoma.ly/hex/download/linux-arm64) | [Executable](https://anoma.ly/hex/download/dev/linux-arm64) |
-| Linux ARM64 (Debian, Ubuntu) | [.deb](https://anoma.ly/hex/download/linux-arm64-deb) | [.deb](https://anoma.ly/hex/download/dev/linux-arm64-deb) |
-| Linux ARM64 (Fedora, openSUSE) | [.rpm](https://anoma.ly/hex/download/linux-arm64-rpm) | [.rpm](https://anoma.ly/hex/download/dev/linux-arm64-rpm) |
-
-Or install with:
-
-- Homebrew: `brew install --cask anomalyco/tap/hex`
-- AUR: `yay -S hex-bin`
-- install script (Linux): `curl -fsSL https://anoma.ly/hex/install-linux.sh | sh`
-- Nix (Linux): `nix profile add github:anomalyco/hex`
+```sh
+HEX_RELEASE_UNSIGNED=1 HEX_LOCAL_BUILD=1 scripts/build-app.sh
+ditto target/app/Hex.app /Applications/Hex.app
+pbpaste | /Applications/Hex.app/Contents/MacOS/hex key set   # or use Settings
+```
 
 ## Command line
 

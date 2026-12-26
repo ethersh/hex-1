@@ -94,11 +94,6 @@ pub(crate) struct RemoteCapture {
 }
 
 impl RemoteCapture {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn active() -> bool {
-        crate::app_settings::runtime_enabled()
-    }
-
     /// Pins the remote choice for a hotkey capture from macOS's runtime
     /// snapshot and this press's foreground context.
     #[cfg(target_os = "macos")]

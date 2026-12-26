@@ -19,8 +19,6 @@ use objc2::runtime::{AnyClass, Bool};
 #[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
 
-use crate::transcription::models::TranscriptionSelection;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PermissionState {
     Ready,
@@ -133,7 +131,6 @@ impl Step {
 pub enum SetupItem {
     Microphone,
     Accessibility,
-    Model,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,15 +147,6 @@ pub enum ItemStatus {
     Denied,
     /// Switched on; macOS applies it once Hex restarts.
     Restart,
-    /// Downloading, with progress from zero through one.
-    Downloading(f32),
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ModelProgress {
-    pub downloading: Option<f32>,
-    pub failed: bool,
 }
 
 /// What a practice dictation looks like from the event log.
@@ -192,7 +180,7 @@ pub enum Input {
     /// "Skip" on the practice step.
     Skip,
     Grant(SetupItem),
-    Status(SetupStatus, ModelProgress),
+    Status(SetupStatus),
     Dictation(Observation),
     /// The shortcut listener could not start after setup became ready.
     ListenerFailed {
@@ -216,7 +204,6 @@ pub enum Effect {
     /// Clear stale TCC entries for this permission and reopen the prompt and
     /// guide.
     ResetPermission(PermissionKind),
-    DownloadModel,
     /// Every permission just turned on: move to the next step after a beat,
     /// so the last check is seen.
     AdvanceSoon,
@@ -232,7 +219,6 @@ pub struct View {
     pub step: Step,
     pub microphone: ItemStatus,
     pub accessibility: ItemStatus,
-    pub model: ItemStatus,
     pub practice: Practice,
     /// The listener needs a restart Hex will not do by itself again.
     pub reopen: bool,
@@ -258,7 +244,6 @@ enum RelaunchState {
 pub struct Flow {
     step: Step,
     status: SetupStatus,
-    model: ModelProgress,
     permissions: bool,
     practice_step: bool,
     /// Microphone, then Accessibility.
@@ -268,13 +253,6 @@ pub struct Flow {
     /// A refused microphone's System Settings guide is up.
     microphone_guide: bool,
     practice: Practice,
-    download_requested: bool,
-    /// A pick whose model doesn't run here: nothing is downloading, so the
-    /// page says failed until another pick or a real download replaces it.
-    pick_failed: bool,
-    /// The recommended model waits for the person: a scan for models already
-    /// on this computer is running, or found one and they choose.
-    download_held: bool,
     advance_due: bool,
     relaunch: RelaunchState,
     /// macOS 27.3 split Accessibility from System & App Protection Override,
@@ -295,16 +273,12 @@ impl Flow {
         let mut flow = Self {
             step: Step::Welcome,
             status,
-            model: ModelProgress::default(),
             permissions,
             practice_step: practice,
             asked: [false; 2],
             accessibility_stale: false,
             microphone_guide: false,
             practice: Practice::Waiting,
-            download_requested: false,
-            pick_failed: false,
-            download_held: false,
             advance_due: false,
             relaunch: RelaunchState::Idle,
             post_event_split: false,
@@ -319,32 +293,6 @@ impl Flow {
             flow.forward_from(start)
         };
         flow
-    }
-
-    /// Holds (or releases) the download the tour starts by itself, while the
-    /// person can choose a model already on this computer instead.
-    pub fn hold_download(&mut self, held: bool) {
-        self.download_held = held;
-    }
-
-    /// The model the person picked can't run here, so no download will start
-    /// for it: stop waiting and show the row failed. A later pick clears it.
-    pub fn model_failed(&mut self) {
-        self.download_requested = false;
-        self.pick_failed = true;
-    }
-
-    /// Whether that pick is still the one the page should explain: another
-    /// attempt clears it, so its reason never hides that attempt's failure.
-    pub fn pick_failed(&self) -> bool {
-        self.pick_failed
-    }
-
-    /// A model file the person chose is being prepared: the refused pick is
-    /// over, and no download of ours starts behind the import.
-    pub fn pick_replaced(&mut self) {
-        self.pick_failed = false;
-        self.download_requested = true;
     }
 
     pub fn step(&self) -> Step {
@@ -381,7 +329,7 @@ impl Flow {
             Input::Skip if self.step == Step::TryIt => self.advance(),
             Input::Skip => Effect::None,
             Input::Grant(item) => self.grant(item),
-            Input::Status(status, model) => self.update(status, model),
+            Input::Status(status) => self.update(status),
             Input::Dictation(observation) => {
                 if self.step == Step::TryIt {
                     self.practice = next_practice(self.practice, observation);
@@ -425,7 +373,6 @@ impl Flow {
             step: self.step,
             microphone: self.microphone_status(),
             accessibility: self.accessibility_status(),
-            model: self.model_status(),
             practice: self.practice,
             reopen: self.relaunch == RelaunchState::ReopenNeeded,
             restart: self.restart_needed(),
@@ -461,8 +408,8 @@ impl Flow {
             })
     }
 
-    /// Where the practice step can wait for the model, the model is not a
-    /// setup row: it downloads behind the permissions.
+    /// Where the practice step can wait for the API key, the key does not
+    /// hold setup: the story asks for it on its own page.
     fn model_in_setup(&self) -> bool {
         !self.permissions || !self.practice_step
     }
@@ -476,21 +423,7 @@ impl Flow {
         self.permissions_ready() && (!self.model_in_setup() || self.status.transcription_model)
     }
 
-    fn model_status(&self) -> ItemStatus {
-        if self.status.transcription_model {
-            ItemStatus::Ready
-        } else if let Some(progress) = self.model.downloading {
-            ItemStatus::Downloading(progress)
-        } else if self.model.failed || self.pick_failed {
-            ItemStatus::Failed
-        } else if self.download_requested {
-            ItemStatus::Downloading(0.0)
-        } else {
-            ItemStatus::Todo
-        }
-    }
-
-    fn update(&mut self, status: SetupStatus, model: ModelProgress) -> Effect {
+    fn update(&mut self, status: SetupStatus) -> Effect {
         let was_ready = self.setup_ready();
         self.status = status;
         // A grant answers what was asked, as the host's own record of asks
@@ -505,26 +438,8 @@ impl Flow {
         if !grantable(self.status.accessibility) {
             self.accessibility_stale = false;
         }
-        self.model = model;
-        // Only a model on its way or ready replaces a pick that couldn't
-        // start; the host's status carries no error for one it never saw.
-        if status.transcription_model || model.downloading.is_some() {
-            self.pick_failed = false;
-        }
         if self.step == Step::Setup && !was_ready && self.setup_ready() {
             self.advance_due = true;
-        }
-        // The download starts the first time the tour sees no model, before
-        // any permission is asked, so it runs while the person reads.
-        if !status.transcription_model
-            && model.downloading.is_none()
-            && !model.failed
-            && !self.download_requested
-            && !self.download_held
-            && !self.pick_failed
-        {
-            self.download_requested = true;
-            return Effect::DownloadModel;
         }
         if std::mem::take(&mut self.advance_due) && self.step == Step::Setup {
             return Effect::AdvanceSoon;
@@ -592,16 +507,6 @@ impl Flow {
 
     fn grant(&mut self, item: SetupItem) -> Effect {
         match item {
-            // The model can be retried from any step: its progress follows
-            // the whole tour.
-            SetupItem::Model
-                if !self.status.transcription_model && self.model.downloading.is_none() =>
-            {
-                self.model.failed = false;
-                self.pick_failed = false;
-                self.download_requested = true;
-                Effect::DownloadModel
-            }
             _ if self.step != Step::Setup => Effect::None,
             SetupItem::Microphone => {
                 self.asked[0] = true;
@@ -1174,47 +1079,15 @@ fn write_owner_only_marker(path: &Path, truncate: bool) -> color_eyre::Result<()
     Ok(())
 }
 
-pub fn status(selection: &TranscriptionSelection) -> SetupStatus {
-    status_with_transcription_model(model_ready(selection))
+pub fn status(settings: &crate::app_settings::AppSettings) -> SetupStatus {
+    status_with_transcription_model(transcription_ready(settings))
 }
 
-/// Whether the model the listener runs for the saved `selection` is ready:
-/// installed and checked against its pinned artifact, the saved one, or the
-/// fallback in place of an import that can't run, so a lost import never
-/// holds dictation for setup. Onboarding's completion and every listener's
-/// Enable decide with this one check (`models::is_ready`).
-pub fn model_ready(selection: &TranscriptionSelection) -> bool {
-    let selection = crate::transcription::custom_models::runnable(selection);
-    crate::transcription::models::validate(&selection)
-        .is_ok_and(|model| crate::transcription::models::is_ready(&model, &selection.language))
-}
-
-/// Whether the listener's model file is here, even while it still awaits the
-/// pinned check. A launch decision uses this so an upgrade that only lacks a
-/// receipt never reopens setup.
-pub fn model_installed(selection: &TranscriptionSelection) -> bool {
-    let selection = crate::transcription::custom_models::runnable(selection);
-    crate::transcription::models::validate(&selection)
-        .is_ok_and(|model| crate::transcription::models::is_installed(&model, &selection.language))
-}
-
-/// Whether setup is settled: its own status, with a model whose file is here
-/// counted as ready. Permissions still decide, so an upgrade that only lacks
-/// a check receipt does not reopen setup (the model's check runs separately).
-pub fn setup_settled(status: SetupStatus, model_installed: bool) -> bool {
-    SetupStatus {
-        transcription_model: status.transcription_model || model_installed,
-        ..status
-    }
-    .ready()
-}
-
-/// Whether a macOS launch can proceed: every permission and a model whose
-/// file is here, even while its pinned check is pending. The macOS loader
-/// uses the installed file as it is, so recognition must not wait for the
-/// check that only Settings and `hex model use` run.
-pub fn launch_ready(selection: &TranscriptionSelection) -> bool {
-    setup_settled(status(selection), model_installed(selection))
+/// Whether dictation can reach a transcriber: a Soniox API key is saved, or
+/// Remote dictation runs and needs none. The microphone and Accessibility
+/// still gate the shortcut and the paste.
+pub fn transcription_ready(settings: &crate::app_settings::AppSettings) -> bool {
+    crate::app_settings::remote_transcription_enabled(settings) || crate::soniox::key::is_saved()
 }
 
 #[cfg(target_os = "macos")]
@@ -1450,68 +1323,6 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_installed_model_never_settles_setup_without_permissions() {
-        let denied = SetupStatus {
-            microphone: PermissionState::NeedsRequest,
-            accessibility: PermissionState::Ready,
-            transcription_model: false,
-        };
-        assert!(!setup_settled(denied, true));
-        assert!(setup_settled(
-            SetupStatus {
-                microphone: PermissionState::Ready,
-                ..denied
-            },
-            true
-        ));
-        assert!(!setup_settled(denied, false));
-    }
-
-    #[test]
-    fn a_lost_import_waits_only_for_a_downloaded_fallback_and_stays_saved() {
-        use crate::transcription::custom_models::{self, CustomModelId, FallbackReason};
-        use crate::transcription::models::{self, ModelRuntime, TranscriptionModelId};
-        let directory =
-            std::env::temp_dir().join(format!("hex-lost-import-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&directory);
-        fs::create_dir_all(&directory).unwrap();
-        models::set_test_models_dir(Some(directory.clone()));
-        let id = CustomModelId::parse(&format!("custom-{}", "0f".repeat(8))).unwrap();
-        let saved = TranscriptionSelection {
-            model: TranscriptionModelId::Custom(id),
-            language: "de".into(),
-        };
-        let original = saved.clone();
-        assert_eq!(
-            custom_models::fallback_reason(&saved),
-            Some(FallbackReason::Missing)
-        );
-        // Nothing downloaded: setup waits to offer the recommendation.
-        assert!(!model_ready(&saved));
-        assert!(!model_installed(&saved));
-        let fallback = custom_models::fallback();
-        let ModelRuntime::Gguf(artifact) = &models::definition(fallback.model).runtime else {
-            panic!("the fallback is a download");
-        };
-        let path = directory.join(artifact.local_name());
-        fs::File::create(&path)
-            .unwrap()
-            .set_len(artifact.bytes)
-            .unwrap();
-        // Readiness also needs the pinned artifact's receipt, which a
-        // download writes; a file merely present is installed, not ready.
-        assert!(model_installed(&saved));
-        assert!(!model_ready(&saved));
-        models::write_verification_receipt(&path, &models::definition(fallback.model)).unwrap();
-        assert!(model_ready(&saved));
-        assert!(status(&saved).transcription_model);
-        assert_eq!(custom_models::runnable(&saved), fallback);
-        assert_eq!(saved, original);
-        models::set_test_models_dir(None);
-        fs::remove_dir_all(directory).unwrap();
-    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -1822,17 +1633,6 @@ mod tests {
         }
     }
 
-    fn installed() -> ModelProgress {
-        ModelProgress::default()
-    }
-
-    fn downloading(progress: f32) -> ModelProgress {
-        ModelProgress {
-            downloading: Some(progress),
-            ..ModelProgress::default()
-        }
-    }
-
     fn permissions_only() -> SetupStatus {
         SetupStatus {
             transcription_model: false,
@@ -1847,11 +1647,11 @@ mod tests {
         assert_eq!(flow.step(), Step::Setup);
         assert_eq!(flow.on(Input::Continue), Effect::None, "setup is not ready");
         assert_eq!(flow.step(), Step::Setup);
-        flow.on(Input::Status(ready_status(), installed()));
+        flow.on(Input::Status(ready_status()));
         let view = flow.view();
         assert_eq!(
-            (view.microphone, view.accessibility, view.model),
-            (ItemStatus::Ready, ItemStatus::Ready, ItemStatus::Ready)
+            (view.microphone, view.accessibility),
+            (ItemStatus::Ready, ItemStatus::Ready)
         );
         flow.on(Input::Continue);
         assert_eq!(flow.step(), Step::TryIt);
@@ -1866,139 +1666,13 @@ mod tests {
     }
 
     #[test]
-    fn the_model_downloads_as_soon_as_the_tour_opens() {
-        let mut flow = Flow::new(Step::Welcome, fresh_status(), true, true);
-        assert_eq!(flow.view().model, ItemStatus::Todo);
-        assert_eq!(
-            flow.on(Input::Status(fresh_status(), ModelProgress::default())),
-            Effect::DownloadModel,
-            "on the welcome screen, before any permission"
-        );
-        assert_eq!(flow.step(), Step::Welcome);
-        assert_eq!(
-            flow.view().model,
-            ItemStatus::Downloading(0.0),
-            "progress shows before the first byte"
-        );
-        assert_eq!(
-            flow.on(Input::Status(fresh_status(), ModelProgress::default())),
-            Effect::None,
-            "asked once"
-        );
-        flow.on(Input::Status(fresh_status(), downloading(0.3)));
-        assert_eq!(flow.view().model, ItemStatus::Downloading(0.3));
-
-        let installed_flow = {
-            let mut flow = Flow::new(Step::Welcome, ready_status(), true, true);
-            assert_eq!(
-                flow.on(Input::Status(ready_status(), installed())),
-                Effect::None
-            );
-            flow
-        };
-        assert_eq!(installed_flow.view().model, ItemStatus::Ready);
-    }
-
-    #[test]
-    fn a_held_download_waits_for_the_person() {
-        let mut flow = Flow::new(Step::Welcome, fresh_status(), true, true);
-        flow.hold_download(true);
-        assert_eq!(
-            flow.on(Input::Status(fresh_status(), ModelProgress::default())),
-            Effect::None,
-            "found models are offered first"
-        );
-        assert_eq!(flow.view().model, ItemStatus::Todo);
-        assert_eq!(
-            flow.on(Input::Grant(SetupItem::Model)),
-            Effect::DownloadModel,
-            "choosing still starts it"
-        );
-        let mut released = Flow::new(Step::Welcome, fresh_status(), true, true);
-        released.hold_download(true);
-        released.on(Input::Status(fresh_status(), ModelProgress::default()));
-        released.hold_download(false);
-        assert_eq!(
-            released.on(Input::Status(fresh_status(), ModelProgress::default())),
-            Effect::DownloadModel,
-            "nothing found: the tour downloads as before"
-        );
-    }
-
-    #[test]
-    fn a_failed_download_retries_from_any_step() {
-        let mut flow = Flow::new(Step::Welcome, fresh_status(), true, true);
-        flow.on(Input::Status(fresh_status(), ModelProgress::default()));
-        let failed = ModelProgress {
-            failed: true,
-            ..ModelProgress::default()
-        };
-        assert_eq!(flow.on(Input::Status(fresh_status(), failed)), Effect::None);
-        assert_eq!(flow.view().model, ItemStatus::Failed);
-        assert_eq!(
-            flow.on(Input::Grant(SetupItem::Model)),
-            Effect::DownloadModel,
-            "retry on the welcome screen"
-        );
-        flow.on(Input::Status(fresh_status(), downloading(0.1)));
-        assert_eq!(
-            flow.on(Input::Grant(SetupItem::Model)),
-            Effect::None,
-            "a running download is not restarted"
-        );
-    }
-
-    #[test]
-    fn a_pick_that_cannot_start_stays_failed_until_another_pick() {
-        let mut flow = Flow::new(Step::Welcome, fresh_status(), true, true);
-        assert_eq!(
-            flow.on(Input::Status(fresh_status(), ModelProgress::default())),
-            Effect::DownloadModel,
-            "the tour starts its own download"
-        );
-        assert_eq!(flow.view().model, ItemStatus::Downloading(0.0));
-        // The pick's model doesn't run here, so the window never asks the
-        // host for it: nothing will ever report progress or an error.
-        flow.model_failed();
-        assert_eq!(flow.view().model, ItemStatus::Failed);
-        assert_eq!(
-            flow.on(Input::Status(fresh_status(), ModelProgress::default())),
-            Effect::None,
-            "no retry is started behind the person's back"
-        );
-        assert_eq!(flow.view().model, ItemStatus::Failed, "the failure stays");
-        // Picking again clears it; a download that starts replaces it.
-        assert_eq!(
-            flow.on(Input::Grant(SetupItem::Model)),
-            Effect::DownloadModel
-        );
-        flow.on(Input::Status(fresh_status(), downloading(0.1)));
-        assert_eq!(flow.view().model, ItemStatus::Downloading(0.1));
-    }
-
-    #[test]
-    fn a_chosen_file_ends_the_refused_pick_without_a_new_download() {
-        let mut flow = Flow::new(Step::Welcome, fresh_status(), true, true);
-        flow.on(Input::Status(fresh_status(), ModelProgress::default()));
-        flow.model_failed();
-        assert_eq!(flow.view().model, ItemStatus::Failed);
-        flow.pick_replaced();
-        assert!(!flow.pick_failed());
-        assert_eq!(
-            flow.on(Input::Status(fresh_status(), ModelProgress::default())),
-            Effect::None,
-            "the import is already being prepared"
-        );
-    }
-
-    #[test]
     fn a_permission_switched_off_after_its_grant_is_asked_for_afresh() {
         let mut flow = Flow::new(Step::Setup, fresh_status(), true, true);
         let denied = SetupStatus {
             microphone: PermissionState::NeedsSettings,
             ..fresh_status()
         };
-        flow.on(Input::Status(denied, ModelProgress::default()));
+        flow.on(Input::Status(denied));
         flow.on(Input::Grant(SetupItem::Microphone));
         flow.on(Input::Grant(SetupItem::Accessibility));
         let view = flow.view();
@@ -2010,8 +1684,8 @@ mod tests {
             transcription_model: false,
             ..ready_status()
         };
-        flow.on(Input::Status(granted, ModelProgress::default()));
-        flow.on(Input::Status(denied, ModelProgress::default()));
+        flow.on(Input::Status(granted));
+        flow.on(Input::Status(denied));
         let view = flow.view();
         assert_eq!(
             (view.microphone, view.accessibility),
@@ -2021,20 +1695,17 @@ mod tests {
     }
 
     #[test]
-    fn permissions_finish_setup_while_the_model_waits_for_practice() {
+    fn permissions_finish_setup() {
         let mut flow = Flow::new(Step::Setup, fresh_status(), true, true);
         let view = flow.view();
         assert_eq!(
             (view.microphone, view.accessibility),
             (ItemStatus::Todo, ItemStatus::Todo)
         );
-        flow.on(Input::Status(permissions_only(), downloading(0.5)));
+        flow.on(Input::Status(permissions_only()));
         assert!(flow.setup_ready(), "permissions alone finish setup");
         flow.on(Input::Continue);
         assert_eq!(flow.step(), Step::TryIt);
-        assert_eq!(flow.view().model, ItemStatus::Downloading(0.5));
-        flow.on(Input::Status(ready_status(), installed()));
-        assert_eq!(flow.view().model, ItemStatus::Ready);
     }
 
     #[test]
@@ -2048,7 +1719,7 @@ mod tests {
         assert_eq!(flow.view().accessibility, ItemStatus::Todo);
         let mut status = fresh_status();
         status.microphone = PermissionState::Ready;
-        flow.on(Input::Status(status, downloading(0.4)));
+        flow.on(Input::Status(status));
         assert_eq!(flow.view().microphone, ItemStatus::Ready);
         assert_eq!(flow.view().accessibility, ItemStatus::Todo);
         assert_eq!(
@@ -2061,19 +1732,16 @@ mod tests {
     #[test]
     fn the_last_grant_advances_after_a_beat() {
         let mut flow = Flow::new(Step::Setup, fresh_status(), true, true);
-        flow.on(Input::Status(fresh_status(), downloading(0.2)));
+        flow.on(Input::Status(fresh_status()));
         let mut status = permissions_only();
         status.accessibility = PermissionState::NeedsSettings;
+        assert_eq!(flow.on(Input::Status(status)), Effect::None);
         assert_eq!(
-            flow.on(Input::Status(status, downloading(0.3))),
-            Effect::None
-        );
-        assert_eq!(
-            flow.on(Input::Status(permissions_only(), downloading(0.4))),
+            flow.on(Input::Status(permissions_only())),
             Effect::AdvanceSoon
         );
         assert_eq!(
-            flow.on(Input::Status(permissions_only(), downloading(0.5))),
+            flow.on(Input::Status(permissions_only())),
             Effect::None,
             "once"
         );
@@ -2100,31 +1768,6 @@ mod tests {
     }
 
     #[test]
-    fn platforms_without_permissions_gate_setup_on_the_model() {
-        let status = SetupStatus {
-            transcription_model: false,
-            ..ready_status()
-        };
-        let mut flow = Flow::new(Step::Welcome, status, false, false);
-        let view = flow.view();
-        assert_eq!(
-            (view.microphone, view.accessibility, view.model),
-            (ItemStatus::Ready, ItemStatus::Ready, ItemStatus::Todo)
-        );
-        assert_eq!(
-            flow.on(Input::Status(status, ModelProgress::default())),
-            Effect::DownloadModel
-        );
-        flow.on(Input::Continue);
-        assert_eq!(flow.step(), Step::Setup);
-        assert_eq!(flow.on(Input::Continue), Effect::None);
-        assert_eq!(
-            flow.on(Input::Status(ready_status(), installed())),
-            Effect::AdvanceSoon
-        );
-    }
-
-    #[test]
     fn a_switched_off_windows_microphone_gates_setup_until_enabled() {
         let off = SetupStatus {
             microphone: PermissionState::NeedsSettings,
@@ -2135,22 +1778,19 @@ mod tests {
         assert_eq!(flow.step(), Step::Setup);
         let view = flow.view();
         assert_eq!(
-            (view.microphone, view.accessibility, view.model),
-            (ItemStatus::Denied, ItemStatus::Ready, ItemStatus::Ready)
+            (view.microphone, view.accessibility),
+            (ItemStatus::Denied, ItemStatus::Ready)
         );
         assert_eq!(
             flow.on(Input::Grant(SetupItem::Microphone)),
             Effect::ShowGuide(PermissionKind::Microphone)
         );
-        assert_eq!(
-            flow.on(Input::Status(ready_status(), installed())),
-            Effect::AdvanceSoon
-        );
+        assert_eq!(flow.on(Input::Status(ready_status())), Effect::AdvanceSoon);
         assert_eq!(flow.view().microphone, ItemStatus::Ready);
         let ready = Flow::new(Step::Welcome, ready_status(), false, false).view();
         assert_eq!(
-            (ready.microphone, ready.accessibility, ready.model),
-            (ItemStatus::Ready, ItemStatus::Ready, ItemStatus::Ready)
+            (ready.microphone, ready.accessibility),
+            (ItemStatus::Ready, ItemStatus::Ready)
         );
     }
 
@@ -2158,7 +1798,7 @@ mod tests {
     fn without_practice_setup_continues_to_done() {
         let mut flow = Flow::new(Step::Setup, permissions_only(), false, false);
         assert_eq!(flow.step(), Step::Setup);
-        flow.on(Input::Status(ready_status(), installed()));
+        flow.on(Input::Status(ready_status()));
         flow.on(Input::Continue);
         assert_eq!(flow.step(), Step::Done);
     }
@@ -2247,7 +1887,7 @@ mod tests {
             Effect::None,
             "nothing to relaunch for before setup is ready"
         );
-        flow.on(Input::Status(ready_status(), installed()));
+        flow.on(Input::Status(ready_status()));
         assert_eq!(
             flow.on(Input::ListenerFailed {
                 relaunch_allowed: true
@@ -2339,25 +1979,19 @@ mod tests {
         );
 
         let mut flow = Flow::new(Step::Setup, fresh_status(), true, true);
-        flow.on(Input::Status(
-            SetupStatus {
-                accessibility: PermissionState::NeedsSettings,
-                ..ready_status()
-            },
-            downloading(0.5),
-        ));
+        flow.on(Input::Status(SetupStatus {
+            accessibility: PermissionState::NeedsSettings,
+            ..ready_status()
+        }));
         assert_eq!(
             flow.on(Input::Grant(SetupItem::Accessibility)),
             Effect::ShowGuide(PermissionKind::Accessibility)
         );
         assert_eq!(
-            flow.on(Input::Status(
-                SetupStatus {
-                    accessibility: accessibility_state(false, true, false),
-                    ..ready_status()
-                },
-                downloading(0.5),
-            )),
+            flow.on(Input::Status(SetupStatus {
+                accessibility: accessibility_state(false, true, false),
+                ..ready_status()
+            },)),
             Effect::AdvanceSoon
         );
         assert!(!flow.view().restart);
@@ -2386,13 +2020,10 @@ mod tests {
     fn a_stale_split_grant_offers_a_restart_only_once() {
         let mut flow = Flow::new(Step::Setup, fresh_status(), true, true);
         flow.set_post_event_split(true);
-        flow.on(Input::Status(
-            SetupStatus {
-                accessibility: PermissionState::NeedsSettings,
-                ..ready_status()
-            },
-            downloading(0.5),
-        ));
+        flow.on(Input::Status(SetupStatus {
+            accessibility: PermissionState::NeedsSettings,
+            ..ready_status()
+        }));
         assert_eq!(
             flow.on(Input::Grant(SetupItem::Accessibility)),
             Effect::ShowGuide(PermissionKind::Accessibility)
@@ -2417,13 +2048,10 @@ mod tests {
         let mut after = Flow::new(Step::Setup, fresh_status(), true, true);
         after.set_post_event_split(true);
         after.set_post_event_restart_done(true);
-        after.on(Input::Status(
-            SetupStatus {
-                accessibility: PermissionState::NeedsSettings,
-                ..ready_status()
-            },
-            downloading(0.5),
-        ));
+        after.on(Input::Status(SetupStatus {
+            accessibility: PermissionState::NeedsSettings,
+            ..ready_status()
+        }));
         assert_eq!(
             after.on(Input::Grant(SetupItem::Accessibility)),
             Effect::ShowGuide(PermissionKind::Accessibility)
@@ -2460,13 +2088,10 @@ mod tests {
     #[test]
     fn setup_offers_a_restart_once_every_permission_is_on() {
         let mut flow = Flow::new(Step::Setup, fresh_status(), true, true);
-        flow.on(Input::Status(
-            SetupStatus {
-                accessibility: PermissionState::NeedsRestart,
-                ..fresh_status()
-            },
-            downloading(0.5),
-        ));
+        flow.on(Input::Status(SetupStatus {
+            accessibility: PermissionState::NeedsRestart,
+            ..fresh_status()
+        }));
         assert_eq!(flow.view().accessibility, ItemStatus::Restart);
         assert!(!flow.view().restart, "the microphone is still off");
         assert_eq!(flow.on(Input::Restart), Effect::None);
@@ -2476,14 +2101,11 @@ mod tests {
             "nothing left to switch on"
         );
 
-        flow.on(Input::Status(
-            SetupStatus {
-                accessibility: PermissionState::NeedsRestart,
-                transcription_model: false,
-                ..ready_status()
-            },
-            downloading(0.5),
-        ));
+        flow.on(Input::Status(SetupStatus {
+            accessibility: PermissionState::NeedsRestart,
+            transcription_model: false,
+            ..ready_status()
+        }));
         assert!(flow.view().restart);
         assert!(!flow.setup_ready());
         assert_eq!(flow.on(Input::Continue), Effect::None);
@@ -2683,7 +2305,7 @@ mod tests {
             accessibility: PermissionState::NeedsSettings,
             transcription_model: false,
         };
-        flow.on(Input::Status(untrusted, downloading(0.4)));
+        flow.on(Input::Status(untrusted));
         assert_eq!(
             flow.on(Input::Grant(SetupItem::Accessibility)),
             Effect::ShowGuide(PermissionKind::Accessibility)
@@ -2704,14 +2326,11 @@ mod tests {
         // Setup Restart: a failed relaunch clears the in-flight state so
         // Restart Hex stays available and can be retried.
         let mut setup = Flow::new(Step::Setup, fresh_status(), true, true);
-        setup.on(Input::Status(
-            SetupStatus {
-                accessibility: PermissionState::NeedsRestart,
-                transcription_model: false,
-                ..ready_status()
-            },
-            downloading(0.5),
-        ));
+        setup.on(Input::Status(SetupStatus {
+            accessibility: PermissionState::NeedsRestart,
+            transcription_model: false,
+            ..ready_status()
+        }));
         assert!(setup.view().restart);
         assert_eq!(setup.on(Input::Restart), Effect::Relaunch);
         assert!(

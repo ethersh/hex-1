@@ -17,13 +17,12 @@ use std::path::Path;
 use hound::{Sample, SampleFormat, WavReader, WavSpec, WavWriter};
 
 use crate::dictation::StreamingResampler;
-use crate::transcription::gguf_session::quiet_cut;
+use crate::transcription::chunks::quiet_cut;
 use crate::transcription::service::{AudioError, WavFormat, validate_wav_input, wav_format};
 
-/// 30 s at 16 kHz: the longest piece, the longest clip the local API runs
-/// on the running Hex's dictation engine's loaded copy when it holds the
-/// model, instead of its service loading a second copy.
-pub(crate) const PIECE_SAMPLES: usize = crate::transcription::service::SHARED_MAX_SAMPLES;
+/// 30 s at 16 kHz: the longest piece, so a cancelled file stops soon and one
+/// lost connection costs little.
+pub(crate) const PIECE_SAMPLES: usize = 30 * 16_000;
 /// Frames decoded per WAV read: 85 ms at 48 kHz, so a piece is cut near its
 /// end without holding much more than one piece.
 const BLOCK_FRAMES: usize = 4_096;
@@ -259,7 +258,7 @@ pub(super) struct PieceBuffer {
 impl PieceBuffer {
     /// Appends `samples` and returns every piece they completed, each cut
     /// through the quietest 100 ms near its 30 s end as
-    /// [`crate::transcription::gguf_session::chunk_ranges`] cuts a long clip.
+    /// [`crate::transcription::chunks::chunk_ranges`] cuts a long clip.
     pub(super) fn push(&mut self, samples: &[f32]) -> Vec<Vec<f32>> {
         self.samples.extend_from_slice(samples);
         let mut pieces = Vec::new();

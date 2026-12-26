@@ -9,12 +9,6 @@ pub fn live_text() -> bool {
     feature_on(Feature::LiveText)
 }
 
-/// A shorter lookahead for live text, so its words appear sooner (Parakeet
-/// buffered streaming; read as each live stream opens).
-pub fn faster_live_text() -> bool {
-    feature_on(Feature::FasterLiveText)
-}
-
 /// Live typing: provisional words in the focused text field as an
 /// input-method preedit on Wayland, and the final text typed there instead of
 /// pasted (Linux; read as each hotkey capture starts).
@@ -382,12 +376,6 @@ pub fn hold_through_keys() -> bool {
     feature_on(Feature::HoldThroughKeys)
 }
 
-/// Parakeet Ultra joins the catalog (read wherever a model is listed,
-/// chosen, or run).
-pub fn parakeet_ultra() -> bool {
-    feature_on(Feature::ParakeetUltra)
-}
-
 /// Labs › Dictation stats: History's summary of retained dictations, the
 /// daily rollup that outlives retention, and `hex history stats` (read as
 /// each entry is recorded, when the History pane reloads, and when the
@@ -419,14 +407,6 @@ pub fn recent_dictations() -> bool {
     feature_on(Feature::RecentDictations)
 }
 
-/// Labs › Misheard as for every model: a whole-clip run of a model that
-/// takes no vocabulary writes each term in place of its listed "sounds like"
-/// spellings afterwards (every OS; read as each run finishes and by the
-/// Vocabulary sheet's notes).
-pub fn vocabulary_spellings() -> bool {
-    feature_on(Feature::VocabularySpellings)
-}
-
 /// Labs › Sound-alike vocabulary: after a whole-clip run, a name or split
 /// compound spelled another way that sounds the same takes its Vocabulary
 /// spelling (every OS; read as each run finishes).
@@ -440,13 +420,6 @@ pub fn sound_alike_vocabulary() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn vocabulary_menu() -> bool {
     feature_on(Feature::VocabularyMenu)
-}
-
-/// A whole-clip dictation transcription hears only the head and tail of
-/// each long pause (Linux and Windows; read as each whole-clip run starts).
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub fn skip_pauses() -> bool {
-    feature_on(Feature::SkipPauses)
 }
 
 /// A dictation saved to History keeps its 16 kHz audio, and History offers
@@ -895,13 +868,6 @@ pub fn caps_lock_slow_blink() -> bool {
     CAPS_LOCK_SLOW_BLINK.load(Ordering::Acquire)
 }
 
-/// Labs › Read text from screen: read text from the focused window
-/// screenshot locally and add it as dictation context (every OS; read as each
-/// dictation capture starts).
-pub fn local_ocr() -> bool {
-    feature_on(Feature::LocalOcr)
-}
-
 /// A proxy that answers 407 with Negotiate or NTLM gets the signed-in
 /// Windows user's sign-in (Windows; read as each proxy connection opens).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -928,40 +894,6 @@ pub fn api_processing() -> bool {
 /// and returns the model's own times (read where each request's route starts).
 pub fn api_timestamps() -> bool {
     feature_on(Feature::ApiTimestamps)
-}
-
-/// Labs › Smaller model files: your own speech model imports may use Q6_K,
-/// Q5_K, or Q4_K weights (read where an import's header is checked and where
-/// a saved selection loads). On Linux and Windows only while Speech engine is
-/// CPU ([`k_quants_run_on`]).
-pub fn k_quant_models() -> bool {
-    feature_on(Feature::KQuantModels) && k_quants_run_here()
-}
-
-/// Labs › Smaller model files is on, but these files can't run until Speech
-/// engine is CPU (Linux and Windows), for the note that says so.
-pub fn k_quants_need_cpu() -> bool {
-    feature_on(Feature::KQuantModels) && !k_quants_run_here()
-}
-
-/// [`k_quants_run_on`] this process's Speech engine; macOS never reads it.
-fn k_quants_run_here() -> bool {
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    {
-        k_quants_run_on(crate::transcription::local_transcriber::chosen_device())
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        true
-    }
-}
-
-/// Whether K-quant weights run with Speech engine set to `device`: Metal has
-/// their kernels on macOS, while the Linux and Windows Vulkan builds embed
-/// shaders only for the catalog's types, so there only the CPU runs them
-/// (#3590).
-pub fn k_quants_run_on(device: crate::app_settings::TranscriptionDevice) -> bool {
-    cfg!(target_os = "macos") || device == crate::app_settings::TranscriptionDevice::Cpu
 }
 
 /// The apps YOLO mode sends in (empty: everywhere), or None while off.
@@ -1003,13 +935,6 @@ pub(crate) fn annotate_agent_tools_under(policy: crate::policy::Policy) -> bool 
 /// drop target).
 pub fn drop_transcribe() -> bool {
     feature_on(Feature::DropTranscribe)
-}
-
-/// How long the speech model may sit unused before the engine unloads it,
-/// while Labs › Free memory when idle is on.
-pub fn unload_idle() -> Option<std::time::Duration> {
-    feature_on(Feature::UnloadIdle)
-        .then(|| std::time::Duration::from_secs(UNLOAD_IDLE_MINUTES.load(Ordering::Acquire) * 60))
 }
 
 /// How long a capture's microphone keeps open after it ends, while Labs ›

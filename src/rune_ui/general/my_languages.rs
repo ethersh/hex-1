@@ -1,7 +1,5 @@
 //! Labs › Only my languages under General › Language: while Language is
-//! Auto on a model whose Auto can be limited, the languages it picks among.
-//! The list is shared by every model; each model's menu offers the languages
-//! it knows, and a saved language it doesn't know stays saved for the next.
+//! Auto, the languages Soniox expects.
 
 use rune::El;
 
@@ -12,28 +10,16 @@ use super::super::settings::toggle_menu;
 use super::super::{Menu, Ui};
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::labs::Feature;
-use crate::transcription::models::{
-    self as transcription_models, AUTO_LANGUAGE, AutoLanguages, language_name, menu_order,
-};
+use crate::transcription::models::{AUTO_LANGUAGE, LANGUAGES, language_name, menu_order};
 
 const KEY: &str = "auto-languages";
 const MENU: Menu = Menu::Pick(KEY);
 
-/// How the selected model's Auto can be limited, while the row shows.
-fn kind(ui: &Ui) -> Option<AutoLanguages> {
-    let selection = &ui.settings.transcription;
-    if !Feature::OnlyMyLanguages.on(&ui.settings) || selection.language != AUTO_LANGUAGE {
-        return None;
-    }
-    Some(transcription_models::definition(selection.model).auto_languages())
-        .filter(|kind| *kind != AutoLanguages::None)
-}
-
 pub(in crate::rune_ui) fn shown(ui: &Ui) -> bool {
-    kind(ui).is_some()
+    Feature::OnlyMyLanguages.on(&ui.settings) && ui.settings.transcription.language == AUTO_LANGUAGE
 }
 
-/// What the closed select reads: the chosen languages this model knows,
+/// What the closed select reads: the chosen languages,
 /// by name while two fit, else how many.
 fn label(chosen: &[&str]) -> String {
     match chosen {
@@ -48,12 +34,11 @@ fn label(chosen: &[&str]) -> String {
 }
 
 pub(super) fn rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
-    let Some(kind) = kind(ui) else {
+    if !shown(ui) {
         return Vec::new();
-    };
-    let model = transcription_models::definition(ui.settings.transcription.model);
+    }
     let saved = &ui.settings.labs.auto_languages;
-    let offered = menu_order(&model.auto_language_choices());
+    let offered = menu_order(&LANGUAGES.iter().map(|(code, _)| *code).collect::<Vec<_>>());
     let chosen: Vec<&str> = saved
         .iter()
         .filter_map(|code| offered.iter().copied().find(|known| known == code))
@@ -101,16 +86,12 @@ pub(super) fn rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
         layer,
         SELECT_WIDTH,
     );
-    let description = match kind {
-        AutoLanguages::Script => tr("Blocks alphabets these languages don't use"),
-        _ => tr("Auto only picks from these"),
-    };
     vec![
         nested(setting_row(
             p,
             KEY,
             tr("Your languages"),
-            Some(description),
+            Some(tr("Auto only picks from these")),
             control,
         ))
         .into(),

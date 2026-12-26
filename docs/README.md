@@ -20,7 +20,7 @@ Start with the document for your task.
 - [`design-system.md`](design-system.md): Rune + `rune-kit` + OpenCode theme tokens, shared UI pieces, copy rules, and `--snap` scenes.
 - [`cli.md`](cli.md): `hex` control CLI and `POST /control` protocol contract.
 - [`transcript-cli.md`](transcript-cli.md): read-only `hex history` and `hex meetings` JSON contracts.
-- [`streams.md`](streams.md): live `/streams` pushed-audio transcription contract.
+- [`soniox.md`](soniox.md): how this fork transcribes with Soniox: the key, the stream, ordering, and building.
 - [`remote-dictation.md`](remote-dictation.md): Remote Dictation's four backends (OpenCode Console, Custom API, local OpenCode, Remote OpenCode), explicit `remote_transcription.use_for` routing alongside the local model, session/catalog/balance rules, context attachments, and which routes stay local.
 - [`hex-annotation.md`](hex-annotation.md): `.hexannotation` v1 package format, legacy `.scrawl` discovery, and router boundaries.
 - [`opencode-compatibility.md`](opencode-compatibility.md): OpenCode loopback service discovery (including Windows WSL) and HTTP generation contract.

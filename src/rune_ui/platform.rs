@@ -61,12 +61,6 @@ pub(super) struct Capabilities {
     /// Modifier-only shortcuts can require the left or right key (macOS,
     /// Windows; X11 grabs and the Wayland portal see no sides).
     pub(super) modifier_sides: bool,
-    /// Input-source changes can operate the installed-model picker (macOS,
-    /// Windows, and Linux on X11; Wayland has no general layout protocol).
-    pub(super) keyboard_model_switching: bool,
-    /// A mode's speech model and language follow the frontmost application
-    /// (macOS and Windows; Labs › Switch model with app).
-    pub(super) app_model_switching: bool,
     /// Labs › Transform typed text: run Output steps on text already typed in
     /// the focused field and replace it (Linux).
     pub(super) typed_text: bool,
@@ -110,8 +104,6 @@ impl Capabilities {
         practice_dictation: true,
         fun: true,
         modifier_sides: false,
-        keyboard_model_switching: true,
-        app_model_switching: false,
         typed_text: true,
         screen_vocabulary: false,
         learn_from_corrections: false,
@@ -137,8 +129,6 @@ impl Capabilities {
         practice_dictation: true,
         fun: true,
         modifier_sides: true,
-        keyboard_model_switching: true,
-        app_model_switching: true,
         typed_text: false,
         screen_vocabulary: true,
         learn_from_corrections: true,
@@ -164,8 +154,6 @@ impl Capabilities {
         practice_dictation: true,
         fun: false,
         modifier_sides: true,
-        keyboard_model_switching: true,
-        app_model_switching: true,
         typed_text: false,
         screen_vocabulary: false,
         learn_from_corrections: false,
@@ -188,8 +176,6 @@ impl Capabilities {
         };
         Self {
             terminal_paste: super::host::TERMINAL_PASTE,
-            keyboard_model_switching: os.keyboard_model_switching
-                && crate::keyboard_input_sources::available(),
             ..os
         }
     }
@@ -334,7 +320,6 @@ pub(super) struct PlatformState {
     pub(super) caps: Capabilities,
     /// Whether this Linux window is on Wayland (previews are).
     pub(super) wayland: bool,
-    pub(super) input_sources: Vec<crate::transcription::keyboard_model_switching::InputSource>,
     /// Microphone, Accessibility, and whether the selected
     /// speech model is installed. Every permission is ready where the OS has
     /// none.
@@ -474,7 +459,6 @@ impl PlatformState {
         Self {
             caps,
             wayland: wayland_session(),
-            input_sources: Vec::new(),
             permissions: crate::desktop::onboarding::status_with_transcription_model(false),
             permissions_asked: Vec::new(),
             permissions_stale: Vec::new(),
@@ -1017,13 +1001,6 @@ const DIFFERENCES: &[(&str, Difference)] = &[
         Difference::Impossible("X11 grabs and the Wayland portal see no sides"),
     ),
     (
-        "app_model_switching",
-        Difference::Pending(
-            "the Linux service has no foreground-mode model switch; X11 could watch the \
-             focused app the way mode matching already does",
-        ),
-    ),
-    (
         "typed_text",
         Difference::OsPattern(
             "the feature reads and replaces text in the focused Linux app; macOS and Windows \
@@ -1075,7 +1052,7 @@ const DIFFERENCES: &[(&str, Difference)] = &[
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 23] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 21] {
         let Self {
             os: _,
             meetings,
@@ -1090,8 +1067,6 @@ impl Capabilities {
             practice_dictation,
             fun,
             modifier_sides,
-            keyboard_model_switching,
-            app_model_switching,
             typed_text,
             screen_vocabulary,
             learn_from_corrections,
@@ -1115,8 +1090,6 @@ impl Capabilities {
             ("practice_dictation", practice_dictation),
             ("fun", fun),
             ("modifier_sides", modifier_sides),
-            ("keyboard_model_switching", keyboard_model_switching),
-            ("app_model_switching", app_model_switching),
             ("typed_text", typed_text),
             ("screen_vocabulary", screen_vocabulary),
             ("learn_from_corrections", learn_from_corrections),

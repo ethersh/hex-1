@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::{Output, embedded, prepare, print, progress};
+use super::{Output, embedded, print, progress};
 use crate::control::{ControlReply, model_selection};
 use crate::local_api::Endpoint;
 use crate::transcription::models::TranscriptionSelection;
@@ -33,25 +33,15 @@ struct Transcript {
     transcript: String,
 }
 
-pub(super) fn run(
-    file: std::path::PathBuf,
-    model: Option<String>,
-    language: Option<String>,
-    output: Output,
-) -> u8 {
+pub(super) fn run(file: std::path::PathBuf, language: Option<String>, output: Output) -> u8 {
     embedded::exit_on_interrupt();
-    let reply = transcribe(&file, model, language, output.json);
+    let reply = transcribe(&file, language);
     embedded::done();
     progress::clear();
     print(reply, output)
 }
 
-fn transcribe(
-    file: &Path,
-    model: Option<String>,
-    language: Option<String>,
-    json: bool,
-) -> ControlReply {
+fn transcribe(file: &Path, language: Option<String>) -> ControlReply {
     let settings = match crate::app_settings::AppSettings::read() {
         Ok(settings) => settings,
         Err(error) => {
@@ -61,7 +51,7 @@ fn transcribe(
             );
         }
     };
-    let (mut pieces, selection) = match prepare_job(&settings, file, model, language) {
+    let (mut pieces, selection) = match prepare_job(&settings, file, language) {
         Ok(job) => job,
         Err(reply) => return reply,
     };
@@ -69,7 +59,7 @@ fn transcribe(
         Ok(endpoint) => endpoint,
         Err(message) => return ControlReply::error("unavailable", message),
     };
-    run_pieces(&endpoint, file, &mut pieces, &selection, json)
+    run_pieces(&endpoint, file, &mut pieces, &selection)
 }
 
 /// The file and the model, both checked before Hex is asked or a model is
@@ -79,13 +69,11 @@ fn transcribe(
 fn prepare_job(
     settings: &crate::app_settings::AppSettings,
     file: &Path,
-    model: Option<String>,
     language: Option<String>,
 ) -> std::result::Result<(Pieces, TranscriptionSelection), ControlReply> {
     let mut pieces = Pieces::open(file).map_err(|error| refused(file, error))?;
     pieces.validate().map_err(|error| refused(file, error))?;
-    let model = model.unwrap_or_else(|| settings.transcription.model.as_str().to_owned());
-    let selection = model_selection(settings, &model, language.as_deref())?;
+    let selection = model_selection(settings, None, language.as_deref())?;
     Ok((pieces, selection))
 }
 
@@ -156,7 +144,6 @@ fn run_pieces(
     file: &Path,
     pieces: &mut Pieces,
     selection: &TranscriptionSelection,
-    json: bool,
 ) -> ControlReply {
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("model", selection.model.as_str())
@@ -167,10 +154,8 @@ fn run_pieces(
         || file.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let model = selection.model.as_str();
     let mut texts = Vec::new();
     let mut length = 0;
-    let mut prepared = false;
     loop {
         show_progress(&name, pieces);
         let samples = match pieces.next() {
@@ -183,30 +168,15 @@ fn run_pieces(
             Err(error) => return refused(file, error),
         };
         drop(samples);
-        let text = loop {
-            match endpoint.post(&path, "audio/wav", &wav, TIMEOUT, MAX_RESPONSE) {
-                Ok((200, body)) => match transcript(&body) {
-                    Ok(text) => break text,
-                    Err(reply) => return reply,
-                },
-                Ok((status, body)) => {
-                    let code = crate::local_api::error_code(status, &body);
-                    if code == "model-not-ready"
-                        && !prepared
-                        && !model.starts_with("custom-")
-                        && prepare::consent(selection, json)
-                    {
-                        prepared = true;
-                        if let Err(reply) = prepare::prepare(endpoint, selection) {
-                            return reply;
-                        }
-                        show_progress(&name, pieces);
-                        continue;
-                    }
-                    return refusal(status, &code, model);
-                }
-                Err(error) => return ControlReply::error("transport", format!("{error:#}")),
+        let text = match endpoint.post(&path, "audio/wav", &wav, TIMEOUT, MAX_RESPONSE) {
+            Ok((200, body)) => match transcript(&body) {
+                Ok(text) => text,
+                Err(reply) => return reply,
+            },
+            Ok((status, body)) => {
+                return refusal(status, &crate::local_api::error_code(status, &body));
             }
+            Err(error) => return ControlReply::error("transport", format!("{error:#}")),
         };
         // A piece that heard no speech adds nothing: only a file with
         // nothing to say answers no-speech.
@@ -259,16 +229,8 @@ fn joined(texts: Vec<String>) -> ControlReply {
     ControlReply::Transcript { text }
 }
 
-fn refusal(status: u16, code: &str, model: &str) -> ControlReply {
+fn refusal(status: u16, code: &str) -> ControlReply {
     match code {
-        "unknown-model" => ControlReply::error(
-            "unknown-model",
-            format!("Hex doesn't know `{model}`; run `hex model list`"),
-        ),
-        "unsupported-model" => ControlReply::error(
-            "model-unavailable",
-            format!("Hex can't use `{model}`; run `hex model list` to see what it has"),
-        ),
         "invalid-request" => ControlReply::error("failed", "Hex refused the request; update Hex"),
         "unsupported-audio" | "invalid-audio" => ControlReply::error(
             "failed",
@@ -279,7 +241,7 @@ fn refusal(status: u16, code: &str, model: &str) -> ControlReply {
             "resource-exhausted",
             "Hex says the audio is too large or too long to transcribe",
         ),
-        "model-not-ready" => ControlReply::error("model-unavailable", not_ready(model)),
+        "api-key-missing" => ControlReply::error("model-unavailable", NO_KEY),
         "queue-full" => {
             ControlReply::error("busy", "Hex is busy with another transcription; try again")
         }
@@ -291,17 +253,13 @@ fn refusal(status: u16, code: &str, model: &str) -> ControlReply {
             "unavailable",
             "Hex's transcription service stopped; try again",
         ),
-        "model-load-failed" => ControlReply::error(
+        "transcription-failed" => ControlReply::error(
             "failed",
-            format!("Hex couldn't load `{model}`; try again or pick another model"),
+            "Hex couldn't transcribe it with Soniox; check the connection and the API key, then try again",
         ),
-        "transcription-failed" => {
-            ControlReply::error("failed", "Hex couldn't transcribe it; try again")
-        }
         _ => match status {
             401 => ControlReply::error("failed", "Hex rejected the request; restart Hex"),
             408 => ControlReply::error("failed", "Hex timed out reading the audio; try again"),
-            409 => ControlReply::error("model-unavailable", not_ready(model)),
             413 => ControlReply::error(
                 "resource-exhausted",
                 "Hex says the audio is too large to transcribe",
@@ -315,15 +273,8 @@ fn refusal(status: u16, code: &str, model: &str) -> ControlReply {
     }
 }
 
-/// An imported model has no `hex model install` id, so it is checked where it
-/// was imported instead.
-fn not_ready(model: &str) -> String {
-    if model.starts_with("custom-") {
-        format!("`{model}` isn't ready; check it in Hex's model picker")
-    } else {
-        format!("`{model}` isn't downloaded; run `hex model install {model}`")
-    }
-}
+const NO_KEY: &str =
+    "no Soniox API key is saved; add it in Hex's Settings, or pipe it to `hex key set`";
 
 fn no_speech() -> ControlReply {
     ControlReply::error(
@@ -377,7 +328,7 @@ mod tests {
     fn a_file_that_is_not_media_is_refused_before_any_transcription() {
         let settings = AppSettings::default();
         let path = not_a_wav();
-        let reply = prepare_job(&settings, &path, None, None).unwrap_err();
+        let reply = prepare_job(&settings, &path, None).unwrap_err();
         let _ = std::fs::remove_file(&path);
         assert!(
             matches!(reply, ControlReply::Error { ref code, .. } if code == "unsupported"),
@@ -390,7 +341,7 @@ mod tests {
         let settings = AppSettings::default();
         let path = temp("wav");
         std::fs::write(&path, wav()).unwrap();
-        let (_, selection) = prepare_job(&settings, &path, None, None).unwrap();
+        let (_, selection) = prepare_job(&settings, &path, None).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(selection.model, settings.transcription.model);
         assert_eq!(selection.language, settings.transcription.language);
@@ -427,7 +378,7 @@ mod tests {
             .unwrap()
             .finalize()
             .unwrap();
-        let reply = prepare_job(&settings, &path, None, None).unwrap_err();
+        let reply = prepare_job(&settings, &path, None).unwrap_err();
         let _ = std::fs::remove_file(&path);
         assert!(
             matches!(reply, ControlReply::Error { ref code, .. } if code == "no-speech"),
@@ -442,7 +393,7 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
 
-        let reply = prepare_job(&settings, &path, None, None).unwrap_err();
+        let reply = prepare_job(&settings, &path, None).unwrap_err();
         let _ = std::fs::remove_file(&path);
         let (code, message) = error(reply);
         assert_eq!(code, "unsupported");
@@ -478,45 +429,34 @@ mod tests {
 
     #[test]
     fn a_refusal_follows_hexs_code_rather_than_its_status() {
-        let (code, message) = error(refusal(415, "unsupported-audio", "parakeet_v2"));
+        let (code, message) = error(refusal(415, "unsupported-audio"));
         assert_eq!(code, "failed");
         assert!(message.contains("update Hex"), "{message}");
 
-        let (code, message) = error(refusal(400, "unknown-model", "parakeet_v2"));
-        assert_eq!(code, "unknown-model");
-        assert!(message.contains("hex model list"), "{message}");
-
-        let (code, message) = error(refusal(409, "model-not-ready", "parakeet_v2"));
+        let (code, message) = error(refusal(409, "api-key-missing"));
         assert_eq!(code, "model-unavailable");
-        assert!(
-            message.contains("hex model install parakeet_v2"),
-            "{message}"
-        );
+        assert!(message.contains("hex key set"), "{message}");
 
-        let (code, message) = error(refusal(409, "model-not-ready", "custom-ab12ab12ab12ab12"));
-        assert_eq!(code, "model-unavailable");
-        assert!(!message.contains("hex model install"), "{message}");
-
-        let (code, message) = error(refusal(429, "queue-full", "parakeet_v2"));
+        let (code, message) = error(refusal(429, "queue-full"));
         assert_eq!(code, "busy");
         assert!(
             message.contains("busy with another transcription"),
             "{message}"
         );
 
-        let (code, _) = error(refusal(413, "resource-exhausted", "parakeet_v2"));
+        let (code, _) = error(refusal(413, "resource-exhausted"));
         assert_eq!(code, "resource-exhausted");
 
-        let (code, _) = error(refusal(409, "cancelled", "parakeet_v2"));
+        let (code, _) = error(refusal(409, "cancelled"));
         assert_eq!(code, "failed");
 
-        let (code, _) = error(refusal(503, "service-gone", "parakeet_v2"));
+        let (code, _) = error(refusal(503, "service-gone"));
         assert_eq!(code, "unavailable");
 
-        let (code, _) = error(refusal(401, "http-401", "parakeet_v2"));
+        let (code, _) = error(refusal(401, "http-401"));
         assert_eq!(code, "failed");
 
-        let (code, _) = error(refusal(413, "http-413", "parakeet_v2"));
+        let (code, _) = error(refusal(413, "http-413"));
         assert_eq!(code, "resource-exhausted");
     }
 

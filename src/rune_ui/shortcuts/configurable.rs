@@ -136,21 +136,6 @@ pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
         "raw verbatim",
     ));
 
-    if enabled(ui, Feature::ModelSwitchShortcut) && settings.model_switch_other.is_some() {
-        rows.push(Entry::new(
-            "shortcuts-switch-speech-models",
-            DICTATION,
-            "Switch speech models",
-            "",
-            keys_for(
-                ui,
-                Some("Model switch shortcut"),
-                settings.model_switch_hotkey.as_ref(),
-            ),
-            "model switch",
-        ));
-    }
-
     if enabled(ui, Feature::SecondDictationShortcut) {
         rows.push(Entry::new(
             "shortcuts-second-dictation",

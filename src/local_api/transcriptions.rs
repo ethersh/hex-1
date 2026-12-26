@@ -76,7 +76,7 @@ pub(super) fn transcribe_audio(
     };
     let duration_ms = clip.duration_ms;
     let language = selection.language.clone();
-    let job = match transcription.transcribe(selection, clip, admission, timings) {
+    let job = match transcription.transcribe(selection, clip, admission) {
         Ok(job) => job,
         Err(error) => return Some(transcription_error(error)),
     };
@@ -121,16 +121,9 @@ pub(super) fn transcription_error(
         crate::transcription::service::TranscriptionServiceError::Cancelled => {
             HttpResponse::code(409, "cancelled")
         }
-        crate::transcription::service::TranscriptionServiceError::Model(error) => {
-            tracing::error!(%error, "prepared transcription model could not load");
-            HttpResponse::code(500, "model-load-failed")
-        }
         crate::transcription::service::TranscriptionServiceError::Inference(error) => {
-            tracing::error!(%error, "local transcription failed");
+            tracing::error!(%error, "transcription failed");
             HttpResponse::code(500, "transcription-failed")
-        }
-        crate::transcription::service::TranscriptionServiceError::Timestamps => {
-            HttpResponse::code(422, "unsupported-timestamps")
         }
     }
 }

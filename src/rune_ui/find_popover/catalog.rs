@@ -210,19 +210,6 @@ fn general(ui: &Ui, c: &mut Catalog) {
             .about(tr("Dictates like the shortcut above"))
             .keywords("hotkey keybind another extra");
         }
-        if Feature::ModelSwitchShortcut.on(&ui.settings) {
-            c.add(
-                g,
-                "model-switch-shortcut",
-                None,
-                tr_both("Model switch shortcut"),
-            )
-            .about(tr("Swaps dictation to the other model, and back"))
-            .keywords("hotkey keybind speech model swap");
-            c.add(g, "model-switch-other", None, tr_both("Other model"))
-                .about(tr("The model and language the shortcut switches to"))
-                .keywords("other model language switch swap");
-        }
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         if Feature::TerminalPasteShortcut.on(&ui.settings) {
             c.add(
@@ -266,8 +253,9 @@ fn general(ui: &Ui, c: &mut Catalog) {
             .about(tr("Auto only picks from these"))
             .keywords("auto detect spoken languages limit");
     }
-    c.add(g, "transcription", None, tr_both("Speech model"))
-        .keywords("model whisper parakeet transcription engine download remote dictation console custom api opencode opencode remote remote opencode");
+    c.add(g, "soniox-key", None, tr_both("Soniox API key"))
+        .about(tr("Hex sends what you say to Soniox to turn it into text"))
+        .keywords("speech model transcription engine account token secret keychain connect");
     if crate::app_settings::remote_dictation_available(&ui.settings) {
         c.add(g, "remote-dictation-row", None, tr_both("Remote dictation"))
             .keywords(
@@ -326,15 +314,6 @@ fn general(ui: &Ui, c: &mut Catalog) {
     let dictation = Some(tr("Dictation"));
     c.add(g, "vocabulary", dictation, tr_both("Vocabulary"))
         .keywords("words names spelling dictionary custom terms replacements");
-    if caps.keyboard_model_switching && ui.settings.keyboard_model_switching.enabled {
-        c.add(
-            g,
-            "input-sources",
-            dictation,
-            tr_both("Switch model with keyboard language"),
-        )
-        .keywords("input source keyboard layout language model");
-    }
     if caps.screen_vocabulary {
         c.add(
             g,
@@ -351,11 +330,6 @@ fn general(ui: &Ui, c: &mut Catalog) {
         c.add(g, "learn-from-corrections", dictation, tr_both("Learn from corrections"))
             .about(tr("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary"))
             .keywords("fix spelling vocabulary auto learn");
-    }
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    if caps.os != platform::Os::Macos {
-        c.add(g, "speech-engine", dictation, tr_both("Speech engine"))
-            .keywords("gpu cpu vulkan cuda acceleration backend");
     }
     c.add(g, "indicator", dictation, tr_both("Recording indicator"))
         .about(tr("Dictation HUD"))

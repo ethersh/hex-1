@@ -2,6 +2,11 @@
 // Commands run from a terminal attach to it (`windows::attach_parent_console`).
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
+#[cfg(not(target_os = "macos"))]
+compile_error!(
+    "this fork of Hex transcribes with Soniox and is ported to macOS only; src/linux and src/windows still expect the removed local models"
+);
+
 /// The version Hex reports: the release version, or `0.0.0-dev-local-<commit>`
 /// for a build outside the Release workflow (build.rs).
 const VERSION: &str = env!("HEX_BUILD_VERSION");
@@ -28,7 +33,6 @@ mod app_settings;
 #[cfg(target_os = "macos")]
 mod apple_intelligence;
 #[cfg(target_os = "macos")]
-mod apple_speech;
 mod application_catalog;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 mod audio;
@@ -93,6 +97,7 @@ mod screenshot_ocr;
 mod screenshots;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod shortcut_pause;
+mod soniox;
 #[cfg(target_os = "macos")]
 mod suppression;
 mod transcription;
@@ -118,7 +123,7 @@ mod cli;
 #[cfg(all(target_os = "macos", debug_assertions))]
 use cli::MeetingCommand;
 #[cfg(target_os = "macos")]
-use cli::{Cli, Command, DevCommand, TranscriptionBenchmarkBackend};
+use cli::{Cli, Command, DevCommand};
 
 // Debug builds count the heap so `/profile/vitals` can split the footprint.
 #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -130,12 +135,6 @@ pub(crate) const DEVELOPER_FEATURES_ENABLED: bool = cfg!(debug_assertions);
 
 #[cfg(target_os = "macos")]
 fn main() -> Result<()> {
-    // ggml turns on its Metal tensor-API kernels by itself on M5/M6/A19/A20
-    // GPUs, and they give wrong results there: every model transcribed to
-    // empty or garbled text (#1965). The simdgroup kernels earlier Macs use
-    // are correct, so keep the tensor path off for every model.
-    // SAFETY: Before any other thread exists to read the environment.
-    unsafe { std::env::set_var("GGML_METAL_TENSOR_DISABLE", "1") };
     color_eyre::install()?;
     let cli = Cli::parse_from(mcp_alias_arguments(std::env::args_os().collect()));
     let executable_name = std::env::current_exe()
@@ -414,27 +413,6 @@ fn main() -> Result<()> {
                 meeting::echo_report(&directory, microphone_offset_ms, transcribe)?
             );
             Ok(())
-        }
-        Command::BenchmarkTranscription {
-            manifest,
-            backend,
-            model,
-            warmups,
-            runs,
-            bias,
-        } => {
-            let backend = match backend {
-                TranscriptionBenchmarkBackend::Onnx => transcription::benchmark::Backend::Onnx,
-                TranscriptionBenchmarkBackend::TranscribeCpp => {
-                    transcription::benchmark::Backend::TranscribeCpp {
-                        model: match model {
-                            Some(model) => model,
-                            None => parakeet::default_model_path()?,
-                        },
-                    }
-                }
-            };
-            transcription::benchmark::run(&manifest, warmups, runs, backend, bias)
         }
     }
 }

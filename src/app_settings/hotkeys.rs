@@ -84,6 +84,18 @@ where
 }
 
 impl HotkeyModifiers {
+    /// Fn, the 🌐 key, alone.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub const fn function() -> Self {
+        Self {
+            control: None,
+            option: None,
+            shift: None,
+            command: None,
+            function: true,
+        }
+    }
+
     pub const fn option() -> Self {
         Self {
             option: Some(ModifierSide::Either),
@@ -691,7 +703,8 @@ impl<'de> Deserialize<'de> for HotkeyBinding {
 }
 
 impl Default for HotkeyBinding {
-    /// Option on macOS, Left Alt on Windows, Alt+Space on Linux, and
+    /// Fn (the 🌐 key) on macOS, which no app or window manager binds alone,
+    /// Left Alt on Windows, Alt+Space on Linux, and
     /// Ctrl+Alt+Space on GNOME, whose window menu takes Alt+Space (#723), and
     /// on KDE Plasma, whose KRunner does (#898).
     ///
@@ -702,7 +715,7 @@ impl Default for HotkeyBinding {
     fn default() -> Self {
         #[cfg(target_os = "macos")]
         let binding = Self {
-            modifiers: HotkeyModifiers::option(),
+            modifiers: HotkeyModifiers::function(),
             key: None,
         };
         #[cfg(target_os = "windows")]
@@ -1370,9 +1383,6 @@ pub struct RuntimeHotkeys {
     pub typed_text: Option<RuntimeHotkey>,
     /// Labs › Second dictation shortcut, while it is on and bound.
     pub second_dictation: Option<RuntimeHotkey>,
-    /// Labs › Model switch shortcut, while it is on and bound to a saved
-    /// other model.
-    pub model_switch: Option<RuntimeHotkey>,
     /// Labs › Meeting shortcut, while Meetings and the lab are on and bound.
     pub meeting: Option<RuntimeHotkey>,
     /// Labs › Translate (macOS), while it is available, the lab is on, and
@@ -1395,7 +1405,7 @@ pub struct RuntimeHotkeys {
 
 impl RuntimeHotkeys {
     /// The shortcuts [`Self::all`] lists by name, before the extra rows.
-    const NAMED: usize = 10;
+    const NAMED: usize = 9;
 
     /// Every shortcut Hex matches, for suppression and chord evidence.
     pub fn all(self) -> [Option<RuntimeHotkey>; Self::NAMED + MAX_EXTRA_DICTATION_SHORTCUTS] {
@@ -1407,7 +1417,6 @@ impl RuntimeHotkeys {
             self.raw_dictation,
             self.typed_text,
             self.second_dictation,
-            self.model_switch,
             self.meeting,
             self.translate,
         ];
@@ -1437,7 +1446,6 @@ impl Default for RuntimeHotkeys {
             raw_dictation: None,
             typed_text: None,
             second_dictation: None,
-            model_switch: None,
             meeting: None,
             translate: None,
             extra_dictation: [None; MAX_EXTRA_DICTATION_SHORTCUTS],

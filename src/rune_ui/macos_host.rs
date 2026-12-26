@@ -154,7 +154,6 @@ impl Backend {
             view: ServiceView {
                 listener: published.listener.clone(),
                 operation_error: None,
-                transcription: published.transcription.clone(),
                 update_status: published.update_status.clone(),
                 update_notes: published.update_notes.clone(),
                 update_blocked: None,
@@ -445,7 +444,6 @@ pub(super) fn validate_hotkey(
     if matches!(
         target,
         ShortcutTarget::PasteLast
-            | ShortcutTarget::ModelSwitch
             | ShortcutTarget::Meeting
             | ShortcutTarget::Cancel
             | ShortcutTarget::Screenshot
@@ -858,20 +856,6 @@ impl NativeHost for MacHost {
             return changed;
         }
         self.refresh_at = Instant::now() + PLATFORM_REFRESH;
-        // Input sources are read only while keyboard model switching is on.
-        let switching = crate::macos_rune::runtime()
-            .and_then(|runtime| runtime.published())
-            .is_some_and(|published| published.settings.keyboard_model_switching.enabled);
-        if let Some(mtm) = objc2::MainThreadMarker::new() {
-            changed |= update(
-                &mut state.input_sources,
-                if switching {
-                    crate::keyboard_input_sources::enabled(mtm)
-                } else {
-                    Vec::new()
-                },
-            );
-        }
         changed |= self.calendar.poll(&mut state.calendar);
         changed |= update(
             &mut state.accessibility_renamed,
@@ -1721,7 +1705,10 @@ mod tests {
             key: None,
         }));
         assert!(
-            binding.overlaps(&HotkeyBinding::default()),
+            binding.overlaps(&HotkeyBinding {
+                modifiers: HotkeyModifiers::option(),
+                key: None,
+            }),
             "⌥ takes both too"
         );
         assert_eq!(

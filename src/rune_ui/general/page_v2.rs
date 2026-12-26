@@ -59,7 +59,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "my-languages",
             "your-languages",
             "transcription",
-            "speech-engine",
+            "soniox-key",
             "input-source",
         ],
     ),

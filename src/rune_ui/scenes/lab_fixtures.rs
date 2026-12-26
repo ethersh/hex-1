@@ -9,7 +9,7 @@ pub(super) fn settings_window(ui: &mut Ui) {
     crate::labs::apply(&ui.settings.labs);
 }
 
-/// A saved model switch alongside the default dictation and paste shortcuts.
+/// Shortcuts from several labs alongside the default ones.
 /// Escape occurs in several contexts, so filtering still shows group headings.
 pub(super) fn shortcuts(ui: &mut Ui, query: &str) {
     *ui = mac_fixture();
@@ -20,7 +20,6 @@ pub(super) fn shortcuts(ui: &mut Ui, query: &str) {
     settings.labs.caps_lock_dictation = true;
     settings.labs.cancel_any_mode = true;
     settings.labs.meeting_shortcut = true;
-    settings.labs.model_switch_shortcut = true;
     settings.meetings.hotkey = None;
     settings.raw_dictation_hotkey = None;
     shortcut_mode::Trigger::HoldOrDoubleTap.apply(settings);
@@ -31,22 +30,6 @@ pub(super) fn shortcuts(ui: &mut Ui, query: &str) {
             key: None,
         };
     }
-    let other = TranscriptionModelId::WhisperLargeV3Turbo;
-    settings.model_switch_other = Some(crate::app_settings::KeyboardModelChoice {
-        model: other,
-        language: "en".into(),
-    });
-    ui.picker.installed = Some(vec![settings.transcription.model, other]);
-    settings.model_switch_hotkey = Some(HotkeyBinding {
-        modifiers: HotkeyModifiers {
-            shift: Some(ModifierSide::Either),
-            ..HotkeyModifiers::option()
-        },
-        key: Some(HotkeyKey {
-            code: 46,
-            label: "M".into(),
-        }),
-    });
     #[cfg(hex_capture)]
     {
         settings.capture.enabled = true;
@@ -106,15 +89,14 @@ pub(super) fn labs_with_some_on(ui: &mut Ui) {
     ui.labs_open = true;
 }
 
-/// General with Labs › Only my languages on, `model` on Auto, and English
+/// General with Labs › Only my languages on, Auto, and English
 /// and Spanish chosen.
-pub(super) fn auto_languages(ui: &mut Ui, model: TranscriptionModelId) {
+pub(super) fn auto_languages(ui: &mut Ui) {
     *ui = portal_fixture();
     ui.settings.labs.only_my_languages = true;
     ui.settings.labs.auto_languages = vec!["en".into(), "es".into()];
     ui.settings.transcription = crate::transcription::models::TranscriptionSelection {
-        model,
         language: crate::transcription::models::AUTO_LANGUAGE.into(),
+        ..Default::default()
     };
-    ui.picker.installed = Some(vec![model]);
 }

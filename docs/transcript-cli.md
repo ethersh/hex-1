@@ -84,8 +84,7 @@ an entry, and which replacements fired is not tracked.
 duration overlaps the range; they sort newest first. Active recordings are
 included and labeled. Unreadable folders are reported, not repaired. To
 catch up on meetings that finished while a companion app was offline, list
-from a saved cursor and deduplicate by id
-([streams.md](streams.md#catching-up-after-being-offline)).
+from a saved cursor and deduplicate by id.
 
 `meetings show` accepts an exact ID, an unambiguous prefix of at least six
 characters, or `latest` (the newest readable meeting, including one in progress).

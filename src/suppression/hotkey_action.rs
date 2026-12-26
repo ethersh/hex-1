@@ -17,9 +17,6 @@ pub enum HotkeyAction {
     /// or Escape while a Hold capture is held.
     CancelShortcut,
     PasteLast,
-    /// Labs › Model switch shortcut: swap the dictation model with the saved
-    /// other one. It records nothing and ends no capture.
-    ModelSwitch,
     /// Labs › Meeting shortcut: start or stop recording a meeting.
     Meeting,
 }

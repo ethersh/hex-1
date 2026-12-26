@@ -407,6 +407,10 @@ pub fn apply(
                 ));
             }
         }
+        "transcription.language" => {
+            crate::transcription::models::validate(&candidate.transcription)
+                .map_err(|error| invalid(name, &error.to_string()))?;
+        }
         _ if matches!(key.kind, Kind::Shortcut(_)) => {
             let Kind::Shortcut(slot) = key.kind else {
                 unreachable!("shortcut keys have the shortcut kind");
@@ -447,23 +451,8 @@ pub fn apply(
                     .for_binding(row.binding.as_ref(), modifiers_allowed);
             }
         }
-        "keyboard_model_switching.mappings" => {
-            for choice in candidate.keyboard_model_switching.mappings.values() {
-                choice
-                    .validate()
-                    .map_err(|error| invalid(name, &error.to_string()))?;
-            }
-        }
-        "model_switch_other" => {
-            if let Some(choice) = &candidate.model_switch_other {
-                choice
-                    .validate()
-                    .map_err(|error| invalid(name, &error.to_string()))?;
-            }
-        }
         "dictation_processing.default_mode" => {
             candidate.dictation_processing.default_mode.name = "Global".into();
-            validate_mode_speech(name, &candidate.dictation_processing.default_mode)?;
         }
         "dictation_processing.modes" => {
             let mut names = std::collections::HashSet::new();
@@ -472,7 +461,6 @@ pub fn apply(
                 if mode_name.is_empty() || !names.insert(mode_name.to_lowercase()) {
                     return Err(invalid(name, "every mode needs a unique, non-empty name"));
                 }
-                validate_mode_speech(name, mode)?;
             }
         }
         #[cfg(hex_capture)]
@@ -498,11 +486,6 @@ pub fn apply(
                  shortcut first",
             ));
         }
-        "labs.parakeet_ultra" if !candidate.labs.parakeet_ultra => {
-            if let Some(why) = crate::labs::Feature::ParakeetUltra.off_refusal(settings) {
-                return Err(invalid(name, why));
-            }
-        }
         _ if name.starts_with("screenshots.") => {
             outputs::check(name, &candidate.screenshots)?;
         }
@@ -525,10 +508,8 @@ pub fn apply(
 /// Validates every `key: value` in `values` against `settings` and returns
 /// the settings to save, all or none (`hex settings apply`, the Home Manager
 /// module). Values are JSON: booleans, numbers, `null` for `none`, objects
-/// and arrays for json settings, text for the rest. `transcription.model`
-/// and `transcription.language` select a model, as `hex model use` would,
-/// without needing it installed. Keys that depend on each other (a
-/// double-tap-only start and its shortcut) apply in any order.
+/// and arrays for json settings, text for the rest. Keys that depend on each
+/// other (a double-tap-only start and its shortcut) apply in any order.
 pub fn apply_all(
     settings: &AppSettings,
     values: &serde_json::Map<String, Value>,
@@ -538,30 +519,9 @@ pub fn apply_all(
     tones::TonePatch::parse(values, shortcuts)?
         .resolve(settings)?
         .apply(&mut candidate);
-    let model = values.get("transcription.model");
-    let language = values.get("transcription.language");
     let mut pending = Vec::new();
-    if model.is_some() || language.is_some() {
-        for (name, value) in [
-            ("transcription.model", model),
-            ("transcription.language", language),
-        ] {
-            if value.is_some_and(|value| !value.is_string()) {
-                return Err(invalid(name, "expected text"));
-            }
-        }
-        // Chosen first, and again after the rest if a lab it needs turns on
-        // in this payload (Parakeet Ultra, Smaller model files).
-        pending.push((MODEL_SELECTION, String::new()));
-    }
     for (name, value) in values {
-        if matches!(
-            name.as_str(),
-            "transcription.model"
-                | "transcription.language"
-                | "sound_effects"
-                | "sound_effect_volume"
-        ) {
+        if matches!(name.as_str(), "sound_effects" | "sound_effect_volume") {
             continue;
         }
         if let Some(error) = unavailable(name) {
@@ -591,11 +551,7 @@ pub fn apply_all(
         let mut failed = Vec::new();
         let mut first_error = None;
         for (name, raw) in pending.drain(..) {
-            let applied = if name == MODEL_SELECTION {
-                select_model(&candidate, model, language)
-            } else {
-                apply(&candidate, name, &raw, shortcuts)
-            };
+            let applied = apply(&candidate, name, &raw, shortcuts);
             match applied {
                 Ok(change) => {
                     candidate = change.settings;
@@ -621,48 +577,11 @@ pub fn apply_all(
     })
 }
 
-/// `apply_all`'s pending entry for `transcription.model` and
-/// `transcription.language`, which select a model together.
-const MODEL_SELECTION: &str = "transcription.model";
-
-/// `candidate` with the model and language `apply_all` was given selected,
-/// against the Labs `candidate` turns on.
-fn select_model(
-    candidate: &AppSettings,
-    model: Option<&Value>,
-    language: Option<&Value>,
-) -> Result<Change, ControlError> {
-    let model = model
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| candidate.transcription.model.as_str());
-    let language = language.and_then(Value::as_str);
-    let mut settings = candidate.clone();
-    settings.transcription = super::model_selection_in(candidate, model, language)?;
-    Ok(Change {
-        settings,
-        effects: Vec::new(),
-        message: String::new(),
-    })
-}
-
 fn invalid(name: &str, why: &str) -> ControlError {
     ControlError::new(
         "invalid-value",
         format!("invalid value for `{name}`: {why}"),
     )
-}
-
-/// A mode's speech choice must name a model and a language it supports.
-fn validate_mode_speech(
-    name: &str,
-    mode: &crate::app_settings::DictationMode,
-) -> Result<(), ControlError> {
-    if let Some(choice) = &mode.speech {
-        choice
-            .validate()
-            .map_err(|error| invalid(name, &error.to_string()))?;
-    }
-    Ok(())
 }
 
 fn parse(key: &Key, raw: &str, shortcuts: &ShortcutRules) -> Result<Value, ControlError> {
@@ -1945,82 +1864,6 @@ mod tests {
     }
 
     #[test]
-    fn app_model_switching_is_named_and_modes_validate_their_speech_choice() {
-        let settings = apply(
-            &AppSettings::default(),
-            "labs.app_model_switching",
-            "on",
-            &rules(),
-        )
-        .unwrap()
-        .settings;
-        assert!(settings.labs.app_model_switching);
-        let modes = r#"[{"name":"Spanish","applications":["Notes"],"speech":{"model":"parakeet_v3","language":"es"}}]"#;
-        let change = apply(&settings, "dictation_processing.modes", modes, &rules()).unwrap();
-        assert_eq!(
-            change.settings.dictation_processing.modes[0].speech,
-            Some(crate::app_settings::KeyboardModelChoice {
-                model: crate::transcription::models::TranscriptionModelId::ParakeetV3,
-                language: "es".into(),
-            })
-        );
-        let invalid =
-            r#"[{"name":"Japanese","speech":{"model":"parakeet_unified_en","language":"ja"}}]"#;
-        assert!(
-            apply(&settings, "dictation_processing.modes", invalid, &rules()).is_err(),
-            "a language the model lacks was accepted"
-        );
-    }
-
-    #[test]
-    fn keyboard_model_switching_settings_map_sources_to_a_model_and_its_language() {
-        let settings = apply(
-            &AppSettings::default(),
-            "keyboard_model_switching.enabled",
-            "on",
-            &rules(),
-        )
-        .unwrap()
-        .settings;
-        assert!(settings.keyboard_model_switching.enabled);
-        let change = apply(
-            &settings,
-            "keyboard_model_switching.mappings",
-            r#"{"com.apple.keylayout.Spanish":{"model":"parakeet_v3","language":"es"}}"#,
-            &rules(),
-        )
-        .unwrap();
-        assert_eq!(
-            change
-                .settings
-                .keyboard_model_switching
-                .mappings
-                .get("com.apple.keylayout.Spanish"),
-            Some(&crate::app_settings::KeyboardModelChoice {
-                model: crate::transcription::models::TranscriptionModelId::ParakeetV3,
-                language: "es".into(),
-            })
-        );
-        for invalid in [
-            r#"{"Spanish":"parakeet_v3"}"#,
-            r#"{"Spanish":{"model":"unknown-model","language":"es"}}"#,
-            r#"{"Japanese":{"model":"parakeet_unified_en","language":"ja"}}"#,
-            r#"{"ABC":{"model":"apple_speech","language":"en"}}"#,
-        ] {
-            assert!(
-                apply(
-                    &settings,
-                    "keyboard_model_switching.mappings",
-                    invalid,
-                    &rules()
-                )
-                .is_err(),
-                "{invalid} was accepted"
-            );
-        }
-    }
-
-    #[test]
     fn meeting_shortcut_cli_sets_clears_and_refuses_modifier_only_bindings() {
         let settings = AppSettings::default();
         assert_eq!(
@@ -2518,10 +2361,6 @@ mod tests {
             crate::app_settings::CALENDAR_LEAD_MINUTES.map(u32::from)
         );
         assert_eq!(
-            choices("labs.unload_idle_minutes"),
-            crate::app_settings::UNLOAD_IDLE_MINUTES
-        );
-        assert_eq!(
             choices("labs.keep_microphone_open_seconds"),
             crate::app_settings::KEEP_MICROPHONE_OPEN_SECONDS
         );
@@ -2896,7 +2735,7 @@ mod tests {
             &values(
                 r#"{"double_tap_only": true, "double_tap_lock": true,
                     "dictation_hotkey": "option+space", "sound_effect_volume": 0.4,
-                    "microphone": null, "transcription.model": "parakeet_v3",
+                    "microphone": null,
                     "transcription.language": "de"}"#,
             ),
             &rules(),
@@ -2908,7 +2747,6 @@ mod tests {
             "option+space"
         );
         assert_eq!(change.settings.sound_effect_volume, 0.4);
-        assert_eq!(change.settings.transcription.model.as_str(), "parakeet_v3");
         assert_eq!(change.settings.transcription.language, "de");
 
         for refused in [
@@ -2918,36 +2756,6 @@ mod tests {
         ] {
             assert!(apply_all(&settings, &values(refused), &rules()).is_err());
         }
-
-        // A model's lab turns on in the same payload that chooses it, in
-        // either order, whatever this process's own switches say.
-        let ultra = r#"{"transcription.model": "parakeet_ultra"}"#;
-        assert_eq!(
-            apply_all(&settings, &values(ultra), &rules())
-                .unwrap_err()
-                .code,
-            "model-unavailable"
-        );
-        let change = apply_all(
-            &settings,
-            &values(r#"{"transcription.model": "parakeet_ultra", "labs.parakeet_ultra": true}"#),
-            &rules(),
-        )
-        .unwrap();
-        assert!(change.settings.labs.parakeet_ultra);
-        assert_eq!(
-            change.settings.transcription.model.as_str(),
-            "parakeet_ultra"
-        );
-        // Leaving Parakeet Ultra and turning its lab off also go together.
-        let change = apply_all(
-            &change.settings,
-            &values(r#"{"transcription.model": "parakeet_v3", "labs.parakeet_ultra": false}"#),
-            &rules(),
-        )
-        .unwrap();
-        assert!(!change.settings.labs.parakeet_ultra);
-        assert_eq!(change.settings.transcription.model.as_str(), "parakeet_v3");
     }
 
     #[cfg(hex_capture)]

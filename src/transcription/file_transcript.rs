@@ -21,13 +21,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::models::{TranscriptionSelection, is_installed, validate};
+use super::models::{TranscriptionSelection, validate};
 use super::pieces::{PieceError, Pieces};
 use super::service::{
     AudioClip, AudioError, TranscriptionService, TranscriptionServiceError,
     TranscriptionServiceHandle,
 };
-use super::transcript::TimestampLevel;
 
 /// One piece waits for a cold model behind it and for its own transcription.
 const PIECE_DEADLINE: Duration = Duration::from_secs(10 * 60);
@@ -155,13 +154,8 @@ pub fn transcribe_audio_file(
         return Err(FileTranscriptError::Disabled);
     }
     check_extension(source)?;
-    let model = validate(&selection).map_err(model_unavailable)?;
-    if !is_installed(&model, &selection.language) {
-        return Err(model_unavailable(format!(
-            "{} is not installed; choose another model or install it",
-            model.name
-        )));
-    }
+    validate(&selection).map_err(model_unavailable)?;
+    super::require_key().map_err(model_unavailable)?;
     let mut pieces = Pieces::open(source).map_err(|error| file_error(source, error))?;
     // A saved file is read whole once before a model loads, as
     // `hex transcribe` does, so a truncated WAV is refused rather than
@@ -282,7 +276,7 @@ fn transcribe_piece(
         ));
     };
     let job = handle
-        .transcribe(selection.clone(), clip, admission, TimestampLevel::None)
+        .transcribe(selection.clone(), clip, admission)
         .map_err(service_error)?;
     let deadline = Instant::now() + PIECE_DEADLINE;
     loop {
@@ -312,12 +306,8 @@ fn service_error(error: TranscriptionServiceError) -> FileTranscriptError {
             transcription_failed("Hex's transcription service stopped")
         }
         TranscriptionServiceError::Cancelled => FileTranscriptError::Cancelled,
-        TranscriptionServiceError::Model(message) => FileTranscriptError::ModelUnavailable(message),
         TranscriptionServiceError::Inference(message) => {
             FileTranscriptError::TranscriptionFailed(message)
-        }
-        TranscriptionServiceError::Timestamps => {
-            transcription_failed("The model cannot give these timings")
         }
     }
 }

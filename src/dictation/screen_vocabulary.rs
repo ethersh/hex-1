@@ -374,14 +374,6 @@ pub(crate) fn awaiting_read() -> bool {
         .is_some_and(|since| since.elapsed() < STREAM_WAIT_CAP)
 }
 
-#[cfg(test)]
-pub(crate) fn set_live_for_test(terms: &[&str]) {
-    let mut live = live_slot();
-    live.generation += 1;
-    live.terms = terms.iter().map(|term| (*term).to_string()).collect();
-    live.reading_since = None;
-}
-
 /// One capture's screen vocabulary read: at most one waiting result and at
 /// most one running reader. `recognition::context_watch` starts it as the
 /// capture becomes real and takes it when the capture finishes.

@@ -15,14 +15,12 @@ use objc2_foundation::{MainThreadMarker, NSData, NSObject, NSSize, NSString};
 use crate::app_settings::{AppSettings, HotkeyBinding};
 use crate::calendar::CalendarMeeting;
 use crate::desktop::i18n::{menu_label as label, tr, tr_fill};
-use crate::transcription::models::TranscriptionModelId;
 
 mod capture_menu;
 mod console;
 mod dictate;
 mod icons;
 mod meeting_menu;
-mod model_menu;
 mod recent_captures;
 mod vocabulary_menu;
 
@@ -32,8 +30,6 @@ use icons::MenuIcon;
 use meeting_menu::button_timer;
 pub use meeting_menu::update_calendar_menu;
 use meeting_menu::{MeetingMenu, meeting_menu, menu_title, mute_title, refresh_upcoming};
-use model_menu::model_from_tag;
-pub use model_menu::update_transcription;
 use vocabulary_menu::refresh_vocabulary;
 
 const IDLE_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/menubar-idle@2x.png");
@@ -51,10 +47,8 @@ pub enum StatusItemAction {
     OpenVocabulary,
     /// Labs › Dictate from menu bar: start a dictation, or stop the one recording.
     ToggleDictation,
-    SelectModel(TranscriptionModelId),
     /// The Speech Model menu's Remote dictation row.
     SelectConsoleModel,
-    CancelModelPreparation,
     PasteLast,
     /// Labs › Copy dictation audio: the newest kept recording as a file on
     /// the clipboard.
@@ -128,21 +122,9 @@ objc2::define_class!(
                 .try_send(StatusItemAction::OpenVocabulary);
         }
 
-        #[unsafe(method(selectModel:))]
-        fn select_model(&self, sender: &NSMenuItem) {
-            if let Some(model) = model_from_tag(sender.tag()) {
-                let _ = self.ivars().actions.try_send(StatusItemAction::SelectModel(model));
-            }
-        }
-
         #[unsafe(method(selectConsoleModel:))]
         fn select_console_model(&self, _sender: &AnyObject) {
             let _ = self.ivars().actions.try_send(StatusItemAction::SelectConsoleModel);
-        }
-
-        #[unsafe(method(cancelModelPreparation:))]
-        fn cancel_model_preparation(&self, _sender: &AnyObject) {
-            let _ = self.ivars().actions.try_send(StatusItemAction::CancelModelPreparation);
         }
 
         #[unsafe(method(pasteLast:))]
@@ -661,21 +643,8 @@ fn menu_key(label: &str) -> Option<String> {
         .map(String::from)
 }
 
-/// The Speech Model submenu's fixed items, with their titles.
-fn no_models() -> String {
-    tr("No downloaded models").into()
-}
-
-fn cancel_switch() -> String {
-    label("Cancel Model Switch", tr("Cancel model switch"))
-}
-
-fn switch_failed() -> String {
-    tr("Model switch failed — open Settings…").into()
-}
-
-fn manage_models() -> String {
-    label("Manage Models…", tr("Manage models"))
+fn api_key_item() -> String {
+    format!("{}…", tr("Soniox API key"))
 }
 
 fn managed_updates() -> String {
@@ -731,15 +700,7 @@ struct StatusItemController {
     update_title: RefCell<String>,
     _menu: Retained<NSMenu>,
     target: Retained<StatusItemTarget>,
-    /// The Speech Model submenu and its model items, by tag
-    /// (`model_menu::update_transcription` rebuilds them).
-    models_menu: Retained<NSMenu>,
-    model_items: RefCell<Vec<(TranscriptionModelId, Retained<NSMenuItem>)>>,
     model_console: console::ConsoleMenuItem,
-    model_empty: Retained<NSMenuItem>,
-    model_preparing: Retained<NSMenuItem>,
-    model_cancel: Retained<NSMenuItem>,
-    model_error: Retained<NSMenuItem>,
     /// Items whose titles change only with the interface language, retitled
     /// as the menu opens.
     fixed: Vec<FixedTitle>,
@@ -774,31 +735,9 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     models.setAutoenablesItems(false);
     let vocabulary = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Vocabulary"));
     vocabulary.setAutoenablesItems(false);
-    // General's Remote dictation card has no TranscriptionModelId: one row above them.
     let model_console = console::install(&models, &target, mtm);
-    let model_empty = add_item(&models, &target, &no_models(), sel!(openModels:), mtm);
-    model_empty.setEnabled(false);
-    models.addItem(&NSMenuItem::separatorItem(mtm));
-    let model_preparing = add_item(&models, &target, "…", sel!(openModels:), mtm);
-    model_preparing.setEnabled(false);
-    model_preparing.setHidden(true);
-    let model_cancel = add_item(
-        &models,
-        &target,
-        &cancel_switch(),
-        sel!(cancelModelPreparation:),
-        mtm,
-    );
-    model_cancel.setHidden(true);
-    let model_error = add_item(&models, &target, &switch_failed(), sel!(openModels:), mtm);
-    model_error.setHidden(true);
-    let manage = add_item(&models, &target, &manage_models(), sel!(openModels:), mtm);
-    let mut fixed: Vec<FixedTitle> = vec![
-        (model_empty.clone(), Box::new(no_models)),
-        (model_cancel.clone(), Box::new(cancel_switch)),
-        (model_error.clone(), Box::new(switch_failed)),
-        (manage, Box::new(manage_models)),
-    ];
+    let api_key = add_item(&models, &target, &api_key_item(), sel!(openModels:), mtm);
+    let mut fixed: Vec<FixedTitle> = vec![(api_key, Box::new(api_key_item))];
 
     let update_managed = crate::updater::managed_by_policy();
     let capture_top = capture_menu::build_top(&menu, &target, mtm);
@@ -937,13 +876,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
             update_title: RefCell::new(Row::Update.title().unwrap_or_default()),
             _menu: menu,
             target,
-            models_menu: models,
-            model_items: RefCell::new(Vec::new()),
             model_console,
-            model_empty,
-            model_preparing,
-            model_cancel,
-            model_error,
             fixed,
         });
     });

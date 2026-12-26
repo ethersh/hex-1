@@ -246,7 +246,6 @@ pub(super) mod tests {
             events,
             LocalApiOptions {
                 processing,
-                stream_engine: Some(crate::transcription::stream::tests::fake_source()),
                 ..LocalApiOptions::default()
             },
             None,
@@ -266,8 +265,11 @@ pub(super) mod tests {
         connection
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        connection.write_all(request.as_bytes()).unwrap();
-        connection.write_all(body).unwrap();
+        // One write, so a refusal never closes on a body still in flight,
+        // which would reset the connection before the answer is read.
+        connection
+            .write_all(&[request.as_bytes(), body].concat())
+            .unwrap();
         let mut response = Vec::new();
         connection.read_to_end(&mut response).unwrap();
         let response = String::from_utf8(response).unwrap();
@@ -287,72 +289,6 @@ pub(super) mod tests {
             ),
             &[],
         )
-    }
-
-    fn post_json(api: &LocalApi, path: &str, body: &str) -> (u16, String) {
-        send(
-            api,
-            &format!(
-                "POST {path} HTTP/1.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-                api.document.token,
-                body.len()
-            ),
-            body.as_bytes(),
-        )
-    }
-
-    fn finish(api: &LocalApi, id: u64, owner: &str, query: &str) -> (u16, String) {
-        send(
-            api,
-            &format!(
-                "POST /streams/{id}/finish{query} HTTP/1.1\r\nAuthorization: Bearer {}\r\nX-Hex-Stream-Token: {owner}\r\nContent-Length: 0\r\n\r\n",
-                api.document.token,
-            ),
-            &[],
-        )
-    }
-
-    fn cancel(api: &LocalApi, id: u64, owner: &str) {
-        let (status, body) = send(
-            api,
-            &format!(
-                "POST /streams/{id}/cancel HTTP/1.1\r\nAuthorization: Bearer {}\r\nX-Hex-Stream-Token: {owner}\r\nContent-Length: 0\r\n\r\n",
-                api.document.token,
-            ),
-            &[],
-        );
-        assert_eq!(status, 204, "{body}");
-    }
-
-    const CREATE: &str = r#"{"sampleFormat":"f32le","sampleRate":16000}"#;
-
-    fn created(api: &LocalApi) -> (u64, String) {
-        let (status, body) = post_json(api, "/streams", CREATE);
-        assert_eq!(status, 201, "{body}");
-        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-        (
-            body["id"].as_u64().unwrap(),
-            body["ownerToken"].as_str().unwrap().to_string(),
-        )
-    }
-
-    /// Half a second of silence: the fake engine names a finished stream's
-    /// text after the samples it heard.
-    fn half_second(api: &LocalApi, id: u64, owner: &str) {
-        let samples = [0.0_f32; 8_000]
-            .iter()
-            .flat_map(|sample| sample.to_le_bytes())
-            .collect::<Vec<_>>();
-        let (status, body) = send(
-            api,
-            &format!(
-                "POST /streams/{id}/audio HTTP/1.1\r\nAuthorization: Bearer {}\r\nX-Hex-Stream-Token: {owner}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
-                api.document.token,
-                samples.len(),
-            ),
-            &samples,
-        );
-        assert_eq!(status, 204, "{body}");
     }
 
     fn request(api: &LocalApi, path: &str) -> (u16, String) {
@@ -383,67 +319,37 @@ pub(super) mod tests {
     fn the_lab_gates_processing_before_the_audio_body_is_read() {
         let api = start(off());
         assert_eq!(
-            refused_transcription(&api, "/transcriptions?model=parakeet_v2&process=global"),
+            refused_transcription(&api, "/transcriptions?model=soniox&process=global"),
             (403, r#"{"code":"processing-disabled"}"#.into())
         );
-        let (id, owner) = created(&api);
-        assert_eq!(
-            finish(&api, id, &owner, "?process=global"),
-            (403, r#"{"code":"processing-disabled"}"#.into())
-        );
-        // The refused finish did not end the stream.
-        let (status, _) = finish(&api, id, &owner, "");
-        assert_eq!(status, 200);
     }
 
     #[test]
     fn a_service_without_a_processor_answers_processing_unavailable() {
         let api = start(on_without_processor());
         assert_eq!(
-            refused_transcription(&api, "/transcriptions?model=parakeet_v2&process=global"),
+            refused_transcription(&api, "/transcriptions?model=soniox&process=global"),
             (409, r#"{"code":"processing-unavailable"}"#.into())
         );
-        let (id, owner) = created(&api);
-        assert_eq!(
-            finish(&api, id, &owner, "?process=global"),
-            (409, r#"{"code":"processing-unavailable"}"#.into())
-        );
-        let (status, _) = finish(&api, id, &owner, "");
-        assert_eq!(status, 200);
 
         // `hex service` is this state: no processor and the lab off. The
         // missing processor is named first, not `processing-disabled`.
         let api = start(Processing::gated(None, || false));
         assert_eq!(
-            refused_transcription(&api, "/transcriptions?model=parakeet_v2&process=global"),
+            refused_transcription(&api, "/transcriptions?model=soniox&process=global"),
             (409, r#"{"code":"processing-unavailable"}"#.into())
         );
-        let (id, owner) = created(&api);
-        assert_eq!(
-            finish(&api, id, &owner, "?process=global"),
-            (409, r#"{"code":"processing-unavailable"}"#.into())
-        );
-        let (status, _) = finish(&api, id, &owner, "");
-        assert_eq!(status, 200);
     }
 
     #[test]
-    fn a_busy_processor_answers_queue_full_before_the_body_or_finish() {
+    fn a_busy_processor_answers_queue_full_before_the_body() {
         let processing = on();
         let api = start(processing.clone());
         let _guard = gate(true, &processing).ok().flatten().unwrap();
         assert_eq!(
-            refused_transcription(&api, "/transcriptions?model=parakeet_v2&process=global"),
+            refused_transcription(&api, "/transcriptions?model=soniox&process=global"),
             (429, r#"{"code":"queue-full"}"#.into())
         );
-        let (id, owner) = created(&api);
-        assert_eq!(
-            finish(&api, id, &owner, "?process=global"),
-            (429, r#"{"code":"queue-full"}"#.into())
-        );
-        // The refused finish leaves the stream running.
-        let (status, body) = finish(&api, id, &owner, "");
-        assert_eq!(status, 200, "{body}");
     }
 
     #[test]
@@ -459,64 +365,19 @@ pub(super) mod tests {
         ] {
             let api = start(on());
             assert_eq!(
-                refused_transcription(&api, &format!("/transcriptions?model=parakeet_v2&{query}")),
+                refused_transcription(&api, &format!("/transcriptions?model=soniox&{query}")),
                 (400, r#"{"code":"invalid-request"}"#.into()),
                 "{query}"
             );
-            let (id, owner) = created(&api);
-            assert_eq!(
-                finish(&api, id, &owner, &format!("?{query}")),
-                (400, r#"{"code":"invalid-request"}"#.into()),
-                "{query}"
-            );
-            cancel(&api, id, &owner);
         }
-    }
-
-    #[test]
-    fn an_aliased_process_value_asks_for_global() {
-        for query in ["process=global", "process=true", "process=1"] {
-            let api = start(on());
-            let (id, owner) = created(&api);
-            half_second(&api, id, &owner);
-            let (status, body) = finish(&api, id, &owner, &format!("?{query}"));
-            assert_eq!(status, 200, "{query}: {body}");
-            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(
-                body["processed"], "live 8000 [en] processed",
-                "{query}: {body}"
-            );
-        }
-    }
-
-    #[test]
-    fn processing_adds_the_processed_text_and_keeps_the_final() {
-        let api = start(on());
-        let (id, owner) = created(&api);
-        half_second(&api, id, &owner);
-        let (status, body) = finish(&api, id, &owner, "?process=global");
-        assert_eq!(status, 200, "{body}");
-        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body["text"], "live 8000");
-        assert_eq!(body["durationMs"], 500);
-        assert_eq!(body["segments"][0]["endMs"], 500);
-        assert_eq!(body["processed"], "live 8000 [en] processed");
     }
 
     #[test]
     fn an_absent_process_parameter_keeps_the_response_as_before() {
         let api = start(on());
-        let (id, owner) = created(&api);
-        half_second(&api, id, &owner);
-        let (status, body) = finish(&api, id, &owner, "");
-        assert_eq!(status, 200, "{body}");
-        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body["text"], "live 8000");
-        assert!(body.get("processed").is_none(), "{body}");
-
-        let (status, body) = refused_transcription(&api, "/transcriptions?model=parakeet_v2");
+        let (status, body) = refused_transcription(&api, "/transcriptions?model=soniox");
         assert_eq!(status, 409, "{body}");
-        assert_eq!(body, r#"{"code":"model-not-ready"}"#);
+        assert_eq!(body, r#"{"code":"api-key-missing"}"#);
     }
 
     #[test]

@@ -77,21 +77,6 @@ pub(in crate::rune_ui) fn show_annotate_toggle(ui: &Ui) -> bool {
         && !crate::policy::Policy::current().locks(crate::policy::Lock::Annotate)
 }
 
-/// What the local speech model is used for given which tasks go remote.
-pub(in crate::rune_ui) fn local_usage_summary(ui: &Ui) -> &'static str {
-    let remote_dict = remote_transcription_enabled(&ui.settings);
-    let show_annotate = show_annotate_toggle(ui);
-    let remote_ann = remote_annotate_enabled(&ui.settings) && show_annotate;
-    match (remote_dict, remote_ann) {
-        (false, false) => tr("Used for all speech"),
-        (true, false) if show_annotate => {
-            tr("Used for Annotate, meetings, live streams, files, and local API")
-        }
-        (true, false) | (true, true) => tr("Used for meetings, live streams, files, and local API"),
-        (false, true) => tr("Used for dictation, meetings, live streams, files, and local API"),
-    }
-}
-
 fn local_note(key: &str, copy: &str, p: controls::Paint) -> rune::El {
     text(copy.to_owned())
         .key(key)
@@ -123,14 +108,14 @@ pub(in crate::rune_ui) fn modal(ui: &Ui, p: controls::Paint) -> Vec<El> {
     if !ready && !any_on {
         items.push(local_note(
             "remote-local-only-note",
-            tr("Audio stays on this device until you connect a provider and turn it on."),
+            tr("Audio goes to Soniox until you connect a provider and turn it on."),
             p,
         ));
     } else {
         items.push(card::use_section(ui, p));
         items.push(local_note(
             "remote-use-local-note",
-            tr("Meetings, live streams, files, and the local API always use your local speech model."),
+            tr("Meetings, files, and the local API always use Soniox."),
             p,
         ));
     }

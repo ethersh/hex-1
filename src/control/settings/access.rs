@@ -160,10 +160,9 @@ mod tests {
             | "learn_from_corrections"
             | "meeting_import" => os == Os::Macos,
             "meeting_speaker_names" => os != Os::Linux,
-            "meetings" | "keyboard_model_switching" => true,
+            "meetings" => true,
             "fun" => os != Os::Windows,
             "typed_text" | "airpods_direct_capture" => os == Os::Linux,
-            "app_model_switching" => os != Os::Linux,
             "listener_control" => os != Os::Macos,
             "share_shortcut" => os == Os::Windows,
             "recording_options" => os == Os::Macos,
@@ -311,17 +310,11 @@ mod tests {
                             .with(Lock::Meetings)
                             .with(Lock::Annotate),
                     ] {
-                        let capabilities = |name: &str| {
-                            capability(os, name)
-                                && (name != "keyboard_model_switching" || session_features)
-                        };
+                        let capabilities = |name: &str| capability(os, name);
                         let features = |feature: Feature| {
                             feature.oses().contains(&os)
                                 && (feature != Feature::Capture || cfg!(hex_capture))
-                                && (!matches!(
-                                    feature,
-                                    Feature::AnnotateReplay | Feature::KeyboardModelSwitching
-                                ) || session_features)
+                                && (feature != Feature::AnnotateReplay || session_features)
                         };
                         let env = Environment {
                             os,

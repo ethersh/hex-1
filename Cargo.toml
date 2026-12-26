@@ -29,7 +29,6 @@ embed-resource = "3"
 
 [features]
 live-knobs = ["dep:rune-knobs"]
-onnx-benchmark = ["dep:transcribe-rs"]
 
 # Full debug info made each dev/test build ~19 GB per worktree. Line tables keep
 # function names and file:line in backtraces; dependencies carry none.
@@ -44,22 +43,6 @@ debug = false
 [profile.release]
 strip = true
 
-# transcribe.cpp 0.6.0 (branch hex/0.6.0-allowed-languages) plus five Hex patches:
-# - ggml-vulkan optional shader subset (GGML_VULKAN_SHADER_TYPES,
-#   GGML_VULKAN_MUL_MAT_ID; see `CMAKE_ARGS` in .cargo/config.toml)
-# - ggml-metal residency heartbeat that sleeps once its keep-alive runs out
-# - Fluid Speech Pro's pre-Conformer encoder block
-# - Parakeet vocabulary rescoring / RNN-T tree decoder, exact sounds-like
-#   spellings, default boost 1.5, and sublinear contextual short-term biasing
-# - Auto limited to a list of languages (RunOptions::allowed_languages and
-#   fallback_language): Whisper, Qwen3-ASR and Cohere 2 pick among them and
-#   report the pick; Parakeet-decoded heads mask scripts none of them use
-# (The NeMo padding-frame fix #252/#255 is included in upstream 0.4.2+.)
-# Drop this once a transcribe.cpp release carries them.
-[patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
-transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
 [dependencies]
 # The Transport trait in `opencode-ai` uses `bytes::Bytes` and `futures_core::Stream`;
 # both are already in Cargo.lock through Rune, so they add no crate.
@@ -103,8 +86,9 @@ tract-onnx = { version = "=0.23.11", default-features = false }
 tract-linalg = { version = "=0.23.11", features = ["multithread-mm"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-transcribe-cpp = "=0.6.0"
-transcribe-rs = { git = "https://github.com/cjpais/transcribe-rs", rev = "e37c66b6df43af51fde8dec34f98a07aaf09564c", features = ["onnx"], optional = true }
+# Soniox's streaming WebSocket, over the same platform TLS as `ureq`.
+native-tls = { version = "0.2.18", default-features = false }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 unicode-normalization = "0.1.25"
 url = "2.5.8"
 zeroize = "1.9.0"
@@ -115,6 +99,8 @@ zeroize = "1.9.0"
 ureq = { version = "3.4.2", default-features = false, features = ["native-tls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The Soniox API key's Keychain item. Already in Cargo.lock through native-tls.
+security-framework = "3.7.0"
 capture-core = { path = "crates/capture-core" }
 arboard = { version = "3.6.1", default-features = false }
 block2 = "0.6.2"
@@ -137,7 +123,6 @@ bitflags = "2.13.2"
 ctrlc = { version = "3.5.2", features = ["termination"] }
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
-transcribe-cpp = { version = "=0.6.0", features = ["vulkan"] }
 # Referenced by `wayland_scanner::generate_interfaces!` in `src/linux/live_typing.rs`.
 wayland-backend = "0.3.17"
 wayland-client = "0.31.15"
@@ -215,12 +200,6 @@ windows-sys = { version = "0.61.2", features = [
 windows = { version = "0.62.2", features = ["Media_Control", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility"] }
 windows-core = "0.62.2"
 windows-future = "0.3.2"
-
-# x64 Windows decodes on the GPU through Vulkan. ARM64 Windows stays CPU-only,
-# as Handy ships it: ggml's ARM CPU backend needs clang-cl, and Vulkan drivers
-# on Windows-on-ARM are not a dependable target yet.
-[target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
-transcribe-cpp = { version = "=0.6.0", features = ["vulkan"] }
 
 [workspace.lints.rust]
 # shared-lints begin

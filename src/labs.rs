@@ -159,10 +159,6 @@ static LOADED: AtomicBool = AtomicBool::new(false);
 /// never take this lock.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Clamped minutes for Labs › Free memory when idle, paired with
-/// `Feature::UnloadIdle` in [`BANK`].
-static UNLOAD_IDLE_MINUTES: AtomicU64 = AtomicU64::new(15);
-
 /// The seconds a capture's microphone keeps open after it ends, paired with
 /// `Feature::KeepMicrophoneOpen` in [`BANK`]: 0 turns it off.
 static MICROPHONE_LINGER_SECONDS: AtomicU64 = AtomicU64::new(0);
@@ -257,11 +253,6 @@ pub(super) fn feature_on(feature: Feature) -> bool {
     BANK[word].load(Ordering::Acquire) & mask != 0
 }
 
-/// The idle-unload minutes a saved setting names, clamped to 1..=1440.
-fn unload_idle_minutes(settings: &LabsSettings) -> u64 {
-    u64::from(settings.unload_idle_minutes.clamp(1, 24 * 60))
-}
-
 /// The HUD bottom gap a saved setting names, clamped to the offered range.
 fn hud_gap_points(settings: &LabsSettings) -> u64 {
     u64::from(settings.hud_bottom_gap.min(HUD_BOTTOM_GAP_MAX))
@@ -352,7 +343,6 @@ fn store_all(settings: &LabsSettings) {
     let bank = encode_where(settings, reaches);
     // Publish payloads before bank bits so any reader observing a bit enabled
     // sees the matching companion value.
-    UNLOAD_IDLE_MINUTES.store(unload_idle_minutes(settings), Ordering::Release);
     MICROPHONE_LINGER_SECONDS.store(linger_seconds(settings), Ordering::Release);
     HUD_BOTTOM_GAP.store(hud_gap_points(settings), Ordering::Release);
     DICTATION_AUDIO_MAX_COUNT.store(
@@ -551,13 +541,12 @@ mod tests {
     }
 
     #[test]
-    fn labs_lock_holds_every_feature_and_app_model_switching_off() {
+    fn labs_lock_holds_every_feature_off() {
         let mut settings = AppSettings::default();
         for feature in Feature::ALL {
             feature.set_field(&mut settings, true);
             assert!(feature.on(&settings), "{} has no switch", feature.name());
         }
-        settings.labs.app_model_switching = true;
         crate::policy::Policy::default()
             .with(crate::policy::Lock::Labs)
             .enforce(&mut settings);
@@ -568,7 +557,6 @@ mod tests {
                 feature.name()
             );
         }
-        assert!(!settings.labs.app_model_switching);
     }
 
     #[test]
@@ -1048,27 +1036,6 @@ mod tests {
     }
 
     #[test]
-    fn the_vocabulary_spellings_lab_is_a_dictation_lab_on_every_os_off_by_default() {
-        let feature = Feature::VocabularySpellings;
-        assert_eq!(feature.name(), "vocabulary-spellings");
-        assert_eq!(feature.settings_key(), "labs.vocabulary_spellings");
-        assert_eq!(feature.title(), "Misheard as for every model");
-        assert_eq!(feature.group(), Group::Dictation);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
-        assert!(!feature.on(&AppSettings::default()));
-        assert!(feature.on_this_os());
-        assert_eq!(
-            Feature::for_settings_key("labs.vocabulary_spellings"),
-            Some(feature)
-        );
-        // Saved under the key it first shipped as, it still loads on.
-        let saved: crate::app_settings::LabsSettings =
-            serde_json::from_str(r#"{"cohere_spellings": true}"#).unwrap();
-        assert!(saved.vocabulary_spellings);
-    }
-
-    #[test]
     fn the_sound_alike_vocabulary_lab_is_a_dictation_lab_on_every_os_off_by_default() {
         let feature = Feature::SoundAlikeVocabulary;
         assert_eq!(feature.name(), "sound-alike-vocabulary");
@@ -1231,19 +1198,6 @@ mod tests {
     }
 
     #[test]
-    fn unload_idle_clamps_its_minutes() {
-        let mut labs = LabsSettings::default();
-        assert_eq!(labs.unload_idle_minutes, 15);
-        assert_eq!(unload_idle_minutes(&labs), 15);
-        labs.unload_idle_minutes = 0;
-        assert_eq!(unload_idle_minutes(&labs), 1);
-        labs.unload_idle_minutes = 30;
-        assert_eq!(unload_idle_minutes(&labs), 30);
-        labs.unload_idle_minutes = 10_000;
-        assert_eq!(unload_idle_minutes(&labs), 24 * 60);
-    }
-
-    #[test]
     fn keep_microphone_open_carries_its_window_and_rejects_unknown_choices() {
         let mut labs = LabsSettings::default();
         assert_eq!(
@@ -1398,23 +1352,6 @@ mod tests {
         assert_eq!(screenshot_copy_closes(), cfg!(hex_capture));
         assert_eq!(recording_shift_ink(), cfg!(hex_capture));
         apply(&LabsSettings::default());
-    }
-
-    #[test]
-    fn local_ocr_is_a_dictation_lab_on_every_os_off_by_default() {
-        let feature = Feature::LocalOcr;
-        assert_eq!(feature.name(), "local-ocr");
-        assert_eq!(feature.settings_key(), "labs.local_ocr");
-        assert_eq!(feature.title(), "Read text from screen");
-        assert_eq!(feature.group(), Group::Dictation);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
-        assert_eq!(feature.added(), 20261218);
-        assert!(!feature.on(&AppSettings::default()));
-        assert!(feature.on_this_os());
-        assert_eq!(Feature::from_name("local-ocr"), Some(feature));
-        assert_eq!(Feature::for_settings_key("labs.local_ocr"), Some(feature));
-        assert!(!local_ocr());
     }
 
     #[test]

@@ -27,10 +27,8 @@ pub(super) fn run(
     events: &WakingSender<WorkerEvent>,
 ) {
     while let Ok(mut job) = jobs.recv() {
-        // Local inference holds the guard for the engine's whole run. A
-        // remote job is a network wait, and holding it there would keep
-        // meetings and Annotate from their own local model work.
-        let _busy = job.local_inference.then(DictationInference::begin);
+        // Meetings and Annotate wait while a dictation is finishing.
+        let _busy = DictationInference::begin();
         let _ = events.send(WorkerEvent::Stage {
             job_id: job.job_id,
             stage: DictationJobStage::Transcribing,
@@ -39,7 +37,6 @@ pub(super) fn run(
         let queue_ms = total_started.elapsed().as_millis();
         let inference_started = Instant::now();
         let audio_ms = job.audio_ms;
-        let mut ocr_prompt = None;
         let result = job.transcript.wait().map(|transcribed| {
             tracing::info!(
                 source = transcribed.source.label(),
@@ -49,7 +46,6 @@ pub(super) fn run(
             );
             job.context.transcription_model = transcribed.model;
             job.context.heard_language = transcribed.language;
-            ocr_prompt = transcribed.ocr_prompt;
             let raw = transcribed.text;
             // Labs › Stop phrase: the words that finished this capture never
             // reach the text, and a capture that was only the phrase reads as
@@ -91,7 +87,6 @@ pub(super) fn run(
                         timings,
                         recording: job.recording,
                         paste_audio: job.paste_audio,
-                        ocr_prompt,
                     })
                     .is_err()
                 {
@@ -107,7 +102,6 @@ pub(super) fn run(
                     raw: text.clone(),
                     text,
                     nothing: false,
-                    ocr_prompt,
                     application,
                     bundle_name,
                     return_to: job.return_to,

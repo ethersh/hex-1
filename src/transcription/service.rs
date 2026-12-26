@@ -3,24 +3,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use color_eyre::eyre::Result;
 use hound::{Sample, SampleFormat, WavReader, WavSpec};
 
-use crate::transcription::engine::{
-    HeldModel, dictation_busy, held, timestamp_level, transcribe_clip, transcribe_clip_timed,
-};
 use crate::transcription::models::TranscriptionSelection;
-use crate::transcription::noisy_speech::Hearing;
-use crate::transcription::transcript::{TimestampLevel, Transcript};
-
-/// The service's own model, for a selection the dictation engine does not
-/// hold: macOS's switchable transcriber, or one local GGUF model.
-#[cfg(target_os = "macos")]
-type WarmTranscriber = crate::transcription::WarmTranscriber;
-#[cfg(not(target_os = "macos"))]
-type WarmTranscriber = crate::transcription::local_transcriber::WarmLocal;
+use crate::transcription::transcript::Transcript;
 
 const COMMAND_CAPACITY: usize = 1;
 const MIN_SAMPLE_RATE: u32 = 8_000;
@@ -28,15 +17,6 @@ const MAX_SAMPLE_RATE: u32 = 192_000;
 const MAX_CHANNELS: u16 = 8;
 const MAX_NORMALIZED_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 const MAX_NORMALIZED_SAMPLES: usize = MAX_NORMALIZED_AUDIO_BYTES / size_of::<f32>();
-/// Pause before asking again while dictation holds the shared engine.
-const SHARED_RETRY: Duration = Duration::from_millis(50);
-/// How long host audio waits out a dictation, such as a locked one, before
-/// using a copy of the service's own.
-const SHARED_WAIT: Duration = Duration::from_secs(20);
-/// Longer host audio would hold a dictation released during it behind it on
-/// the shared engine, so it runs on a copy of the service's own. `hex
-/// transcribe` sends a long file in pieces of this length.
-pub(crate) const SHARED_MAX_SAMPLES: usize = 30 * 16_000;
 
 pub struct TranscriptionService {
     commands: Option<SyncSender<Command>>,
@@ -108,22 +88,13 @@ pub enum TranscriptionServiceError {
     QueueFull,
     Unavailable,
     Cancelled,
-    Model(String),
     Inference(String),
-    /// The model cannot produce the asked-for timings natively.
-    Timestamps,
 }
 
 enum Command {
-    Prepare {
-        selection: TranscriptionSelection,
-        canceled: Arc<AtomicBool>,
-        response: SyncSender<std::result::Result<(), TranscriptionServiceError>>,
-    },
     Transcribe {
         selection: TranscriptionSelection,
         clip: AudioClip,
-        timings: TimestampLevel,
         admission: AudioAdmission,
         canceled: Arc<AtomicBool>,
         response: SyncSender<std::result::Result<Transcript, TranscriptionServiceError>>,
@@ -173,35 +144,17 @@ impl TranscriptionServiceHandle {
             .map(|_| AudioAdmission(self.audio_busy.clone()))
     }
 
-    pub fn prepare(
-        &self,
-        selection: TranscriptionSelection,
-        canceled: Arc<AtomicBool>,
-    ) -> std::result::Result<(), TranscriptionServiceError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.submit(Command::Prepare {
-            selection,
-            canceled,
-            response,
-        })?;
-        result
-            .recv()
-            .unwrap_or(Err(TranscriptionServiceError::Unavailable))
-    }
-
     pub fn transcribe(
         &self,
         selection: TranscriptionSelection,
         clip: AudioClip,
         admission: AudioAdmission,
-        timings: TimestampLevel,
     ) -> std::result::Result<TranscriptionJob, TranscriptionServiceError> {
         let (response, result) = mpsc::sync_channel(1);
         let canceled = Arc::new(AtomicBool::new(false));
         self.submit(Command::Transcribe {
             selection,
             clip,
-            timings,
             admission,
             canceled: canceled.clone(),
             response,
@@ -285,7 +238,7 @@ impl AudioClip {
             })?,
         };
         let duration_ms = mono.len() as u64 * 1_000 / u64::from(spec.sample_rate);
-        let samples = crate::dictation::try_resample_for_parakeet(&mono, spec.sample_rate)
+        let samples = crate::dictation::try_resample(&mono, spec.sample_rate)
             .map_err(|_| AudioError::Unsupported)?;
         if samples.len() > MAX_NORMALIZED_SAMPLES {
             return Err(AudioError::ResourceExhausted);
@@ -335,34 +288,20 @@ where
 }
 
 fn run(commands: Receiver<Command>) {
-    #[cfg(target_os = "macos")]
-    crate::parakeet::prioritize_inference_thread();
-    let mut active = WarmTranscriber::default();
-    while let Ok(command) = commands.recv() {
-        match command {
-            Command::Prepare {
-                selection,
-                canceled,
-                response,
-            } => {
-                let _ = response.send(prepare(&mut active, &selection, &canceled));
-            }
-            Command::Transcribe {
-                selection,
-                clip,
-                timings,
-                admission,
-                canceled,
-                response,
-            } => {
-                let result = transcribe(&mut active, &selection, clip, &canceled, timings);
-                // A client woken by this result admits its next clip at once
-                // (a long file is one clip after another), so the slot must be
-                // free before the send, not when the worker loops again.
-                drop(admission);
-                let _ = response.send(result);
-            }
-        }
+    while let Ok(Command::Transcribe {
+        selection,
+        clip,
+        admission,
+        canceled,
+        response,
+    }) = commands.recv()
+    {
+        let result = transcribe(&selection, &clip, &canceled);
+        // A client woken by this result admits its next clip at once (a long
+        // file is one clip after another), so the slot must be free before
+        // the send, not when the worker loops again.
+        drop(admission);
+        let _ = response.send(result);
     }
 }
 
@@ -374,277 +313,28 @@ fn check_canceled(canceled: &AtomicBool) -> std::result::Result<(), Transcriptio
     }
 }
 
-/// Loads `selection`, or prewarms it when it is already loaded, so a host can
-/// prepare when it starts recording and its clips skip the idle restore.
-/// When the dictation engine holds the model, prepare uses that copy and never
-/// loads its own; a dictation in progress means it is warm already.
-fn prepare(
-    active: &mut WarmTranscriber,
-    selection: &TranscriptionSelection,
-    canceled: &Arc<AtomicBool>,
-) -> std::result::Result<(), TranscriptionServiceError> {
-    if let Some(engine) = crate::transcription::engine::TranscriptionEngine::shared()
-        && engine.holds(selection)
-    {
-        *active = WarmTranscriber::default();
-        if dictation_busy() {
-            return Ok(());
-        }
-        return match with_shared_model(selection, canceled, Duration::ZERO, HeldModel::prewarm)? {
-            Some(prewarmed) => {
-                prewarmed.map_err(|error| TranscriptionServiceError::Model(error.to_string()))
-            }
-            // Dictation claimed the engine first, so the model is running.
-            None if engine.holds(selection) => Ok(()),
-            None => prepare_own(active, selection, canceled),
-        };
-    }
-    prepare_own(active, selection, canceled)
-}
-
-/// Loads `selection` into the service's own copy, or prewarms that copy.
-fn prepare_own(
-    active: &mut WarmTranscriber,
-    selection: &TranscriptionSelection,
-    canceled: &Arc<AtomicBool>,
-) -> std::result::Result<(), TranscriptionServiceError> {
-    check_canceled(canceled)?;
-    let loaded = active
-        .active()
-        .is_some_and(|model| model.matches_selection(selection));
-    let model = load(active, selection)?;
-    if loaded {
-        model
-            .prewarm()
-            .map_err(|error| TranscriptionServiceError::Model(error.to_string()))?;
-    }
-    Ok(())
-}
-
-fn load<'a>(
-    active: &'a mut WarmTranscriber,
-    selection: &TranscriptionSelection,
-) -> std::result::Result<&'a mut HeldModel, TranscriptionServiceError> {
-    active
-        .activate(selection)
-        .map_err(|error| TranscriptionServiceError::Model(error.to_string()))
-}
-
-/// Runs `work` on the dictation engine's loaded model when it is the GGUF
-/// model `selection` asks for, so the app never holds a second copy for host
-/// audio. `None` when there is no engine (a direct-child service) or it holds
-/// another model, or when dictation stays busy for `wait`. Like meeting
-/// chunks, it starts only while no dictation is capturing or transcribing.
-fn with_shared_model<R: Send + 'static>(
-    selection: &TranscriptionSelection,
-    canceled: &Arc<AtomicBool>,
-    wait: Duration,
-    work: impl FnOnce(&mut HeldModel) -> R + Send + Clone + 'static,
-) -> std::result::Result<Option<R>, TranscriptionServiceError> {
-    enum Shared<R> {
-        Busy,
-        Canceled,
-        Other,
-        Ran(R),
-    }
-    let Some(engine) = crate::transcription::engine::TranscriptionEngine::shared() else {
-        return Ok(None);
-    };
-    let started = Instant::now();
-    loop {
-        check_canceled(canceled)?;
-        let give_up = || {
-            if started.elapsed() >= wait {
-                return true;
-            }
-            thread::sleep(SHARED_RETRY);
-            false
-        };
-        if dictation_busy() {
-            if give_up() {
-                return Ok(None);
-            }
-            continue;
-        }
-        let selection = selection.clone();
-        let canceled = canceled.clone();
-        let work = work.clone();
-        let ran = engine.background(move |model| {
-            if dictation_busy() {
-                return Shared::Busy;
-            }
-            if canceled.load(Ordering::Acquire) {
-                return Shared::Canceled;
-            }
-            match held(model, &selection) {
-                Some(transcriber) => Shared::Ran(work(transcriber)),
-                None => Shared::Other,
-            }
-        });
-        match ran {
-            Ok(Some(Shared::Ran(result))) => return Ok(Some(result)),
-            Ok(Some(Shared::Canceled)) => return Err(TranscriptionServiceError::Cancelled),
-            Ok(Some(Shared::Other)) | Err(_) => return Ok(None),
-            Ok(None | Some(Shared::Busy)) => {
-                if give_up() {
-                    return Ok(None);
-                }
-            }
-        }
-    }
-}
-
 fn transcribe(
-    active: &mut WarmTranscriber,
     selection: &TranscriptionSelection,
-    clip: AudioClip,
-    canceled: &Arc<AtomicBool>,
-    timings: TimestampLevel,
+    clip: &AudioClip,
+    canceled: &AtomicBool,
 ) -> std::result::Result<Transcript, TranscriptionServiceError> {
     check_canceled(canceled)?;
-    let mut samples = clip.samples;
-    let hearing = hearing(selection, &samples, timings);
-    if hearing == Hearing::Silence {
-        return Ok(Transcript::default());
-    }
-    let engine_has_model = if samples.len() <= SHARED_MAX_SAMPLES {
-        let audio = Arc::new(samples);
-        let shared = {
-            let audio = audio.clone();
-            with_shared_model(selection, canceled, SHARED_WAIT, move |model| {
-                run_clip(model, audio.as_ref().clone(), timings)
-            })?
-        };
-        if let Some(transcript) = shared {
-            *active = WarmTranscriber::default();
-            check_canceled(canceled)?;
-            return transcript.map(|transcript| kept(hearing, transcript));
-        }
-        samples = Arc::unwrap_or_clone(audio);
-        false
-    } else {
-        with_shared_model(selection, canceled, SHARED_WAIT, |_| ())?.is_some()
-    };
-    let model = load(active, selection)?;
+    let cancelled = || canceled.load(Ordering::Acquire);
+    let transcript = crate::transcription::transcribe(selection, &clip.samples, &cancelled);
     check_canceled(canceled)?;
-    let transcript = run_clip(model, samples, timings);
-    // A long clip's copy is only temporary when the engine holds the model.
-    if engine_has_model {
-        *active = WarmTranscriber::default();
-    }
-    let transcript = transcript?;
-    check_canceled(canceled)?;
-    Ok(kept(hearing, transcript))
-}
-
-/// Whether a GGUF clip holds only silence, as a long GGUF clip's silent
-/// chunks are skipped: models invent text for silence (#1194) or run to their
-/// generation cap (#968). Speech over steady background noise the detector
-/// missed still runs (#4284). Only an installed speech detector is asked, so
-/// a request never starts its download, and a timed request still gets the
-/// model's own answer or refusal.
-fn hearing(
-    selection: &TranscriptionSelection,
-    samples: &[f32],
-    timings: TimestampLevel,
-) -> Hearing {
-    let asks_detector = timings == TimestampLevel::None
-        && matches!(
-            crate::transcription::models::definition(selection.model).runtime,
-            crate::transcription::models::ModelRuntime::Gguf(_)
-        )
-        && crate::transcription::models::speech_detector_installed();
-    if asks_detector {
-        crate::transcription::gguf_session::chunk_hearing(samples)
-    } else {
-        Hearing::Speech
-    }
-}
-
-/// `transcript`, or none when it is only a stock phrase decoded from a clip
-/// the detector heard nothing in (#3573).
-fn kept(hearing: Hearing, transcript: Transcript) -> Transcript {
-    if hearing.keeps(&transcript.text) {
-        transcript
-    } else {
-        Transcript::default()
-    }
-}
-
-/// Transcribes `samples` on a held model, with the model's own timings only
-/// when the request asked for them and the model produces that level. Nothing
-/// estimates or downgrades a level: a word request a segment-only model cannot
-/// answer is refused instead.
-fn run_clip(
-    model: &mut HeldModel,
-    samples: Vec<f32>,
-    timings: TimestampLevel,
-) -> std::result::Result<Transcript, TranscriptionServiceError> {
-    if timings == TimestampLevel::None {
-        return transcribe_clip(model, samples)
-            .map(|text| Transcript {
-                text,
-                ..Default::default()
-            })
-            .map_err(|error| TranscriptionServiceError::Inference(error.to_string()));
-    }
-    check_timings(timestamp_level(model), timings)?;
-    transcribe_clip_timed(model, samples).map_err(TranscriptionServiceError::Inference)
-}
-
-/// The 422 decision: a timed request is answered only when the model produces
-/// that level itself. Nothing estimates the times or answers a word request
-/// with segments.
-fn check_timings(
-    model: TimestampLevel,
-    requested: TimestampLevel,
-) -> std::result::Result<(), TranscriptionServiceError> {
-    if requested.supported_by(model) {
-        Ok(())
-    } else {
-        Err(TranscriptionServiceError::Timestamps)
-    }
+    transcript.map_err(|error| TranscriptionServiceError::Inference(error.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
 
+    use std::thread;
+    use std::time::Instant;
+
     use hound::{WavSpec, WavWriter};
 
     use super::*;
-
-    #[test]
-    fn speech_over_steady_noise_is_transcribed_without_an_invented_phrase() {
-        use crate::transcription::pause_segmenter::tests::noise;
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
-        let mut seed = 17;
-        // A fan at -27 dBFS with two seconds of speech 5 dB over it (#4284).
-        let mut speech = noise(1_000, -27.0, &mut seed);
-        speech.extend(noise(2_000, -22.0, &mut seed));
-        speech.extend(noise(1_000, -27.0, &mut seed));
-        let hearing = crate::transcription::gguf_session::chunk_hearing(&speech);
-        assert_eq!(hearing, Hearing::OverNoise);
-        let transcript = |text: &str| Transcript {
-            text: text.into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            kept(hearing, transcript("to the printer")).text,
-            "to the printer"
-        );
-        assert_eq!(kept(hearing, transcript("Thank you.")).text, "");
-        assert_eq!(
-            kept(Hearing::Speech, transcript("Thank you.")).text,
-            "Thank you."
-        );
-        // The fan alone is still skipped.
-        let fan = noise(4_000, -27.0, &mut seed);
-        assert_eq!(
-            crate::transcription::gguf_session::chunk_hearing(&fan),
-            Hearing::Silence
-        );
-    }
 
     #[test]
     fn wav_decode_downmixes_and_resamples_without_a_duration_limit() {
@@ -742,22 +432,6 @@ mod tests {
     }
 
     #[test]
-    fn a_timed_request_is_answered_only_at_the_models_own_level() {
-        use crate::transcription::transcript::TimestampLevel::{None, Segment, Word};
-        assert!(
-            matches!(
-                check_timings(Segment, Word),
-                Err(TranscriptionServiceError::Timestamps)
-            ),
-            "word timings are never derived from a segment-only model"
-        );
-        assert!(check_timings(Segment, Segment).is_ok());
-        assert!(check_timings(Word, Word).is_ok());
-        assert!(check_timings(Word, Segment).is_ok());
-        assert!(check_timings(None, None).is_ok());
-    }
-
-    #[test]
     fn audio_admission_is_exclusive() {
         let (_service, handle) = TranscriptionService::start().unwrap();
         let admission = handle.admit_audio().unwrap();
@@ -793,7 +467,6 @@ mod tests {
                     samples: vec![0.0; 16],
                     duration_ms: 1,
                 },
-                timings: TimestampLevel::None,
                 admission,
                 canceled: canceled.clone(),
                 response,

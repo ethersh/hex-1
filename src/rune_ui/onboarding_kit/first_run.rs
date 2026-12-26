@@ -10,10 +10,9 @@
 //! - Auditionable typing key-sound candidates and `#292` `feedback` tones (`sfx`).
 
 use rune::{Anim, El, TextStyle, Transition, col, el, row, text};
-use rune_kit::{Badge, Button, ButtonVariant, RadioItem, TextArea, glyphs};
+use rune_kit::{Button, ButtonVariant, TextArea};
 
-use super::super::controls::{DESCRIPTION, KeySize, METRICS, Paint, PushSize, keycap};
-use super::super::found_choice::ChoiceRow;
+use super::super::controls::{DESCRIPTION, KeySize, Paint, PushSize, keycap};
 use super::super::lists::allowed;
 use super::composition::Layout;
 use super::dictated::Stage;
@@ -71,7 +70,6 @@ pub(super) fn view(p: Paint, s: &Onboard) -> Vec<El> {
             _ => slot(),
         });
     let top = top
-        .children(back(p, s))
         .children(reopen(p, s))
         .children(skip(p, s))
         .children(corner_skip(p, s));
@@ -173,128 +171,6 @@ fn reopen(p: Paint, s: &Onboard) -> Option<El> {
                 .transition(arrives())
                 .child(live::recovery(p))
         })
-}
-
-/// Back to the model step, on the pages after it, once the person chose
-/// from it.
-fn back(p: Paint, s: &Onboard) -> Option<El> {
-    let chosen = s
-        .live
-        .as_ref()
-        .is_some_and(|live| live.model_step.is_chosen());
-    let after = matches!(
-        s.step(),
-        Step::Parked
-            | Step::YourTurn
-            | Step::Hearing
-            | Step::Heard
-            | Step::Done
-            | Step::Microphone
-            | Step::Waiting
-    );
-    (chosen && after).then(|| {
-        Button::new(tr("Back"))
-            .variant(ButtonVariant::Ghost)
-            .on_press(live::back_to_models)
-            .build_push(p.k)
-            .key("back")
-            .absolute(back_x(cfg!(target_os = "macos")), 8.0)
-            .transition(arrives())
-    })
-}
-
-/// Back's left edge: the top bar's own 20 pt, or on macOS past the close,
-/// minimize and zoom buttons the window draws over the page's top left.
-const fn back_x(macos: bool) -> f32 {
-    if macos {
-        super::super::sidebar::TRAFFIC_LIGHTS_END + 12.0
-    } else {
-        20.0
-    }
-}
-
-/// The model step: the models found on this computer, Hex's recommended
-/// one first and selected. A pick starts at once; Continue moves on once it
-/// is under way.
-fn models_page(p: Paint, s: &Onboard, live: &Live) -> El {
-    let k = p.k;
-    let mut list = permissions::card(p).key("model-list").py(4.0);
-    for (index, model) in live.models.iter().enumerate() {
-        if index > 0 {
-            list = list.child(permissions::separator(p, &format!("sep{index}")));
-        }
-        list = list.child(model_row(p, index, model));
-    }
-    let list = k.elevate(list, &k.elevation.raised);
-    col()
-        .key("models")
-        .gap(22.0)
-        .items_center()
-        .child(heading(
-            p,
-            s,
-            "models-head",
-            tr("Choose a speech model"),
-            lead(p, tr("Hex found speech models already on this computer.")),
-        ))
-        .child(s.motion.staggered(list, 1.0, 8.0))
-        .child(action(continue_model_button(p)))
-}
-
-fn model_row(p: Paint, index: usize, model: &ChoiceRow) -> El {
-    let radio = RadioItem::new(&model.name, model.selected)
-        .description(&model.line)
-        .on_select_tx(move |ui: &mut super::super::Ui, tx: &mut rune::Tx| {
-            tx.instant();
-            live::pick_model(index)(ui);
-        })
-        .build(p.k)
-        .key("radio")
-        .grow(1.0);
-    let tag = model
-        .recommended
-        .then(|| Badge::new(tr("Recommended")).build(p.k).key("recommended"));
-    // The radio inside is the choice assistive technology reads; the row
-    // only widens where a press lands.
-    row()
-        .key(format!("model{index}"))
-        .role("none")
-        .min_h(METRICS.row_h_described)
-        .mx(4.0)
-        .px(12.0)
-        .py(10.0)
-        .gap(12.0)
-        .center_y()
-        .radius(p.k.radius.md)
-        .hover(p.k.c.hover)
-        .on_press(move |ui: &mut super::super::Ui, tx: &mut rune::Tx| {
-            tx.instant();
-            live::pick_model(index)(ui);
-        })
-        .child(radio)
-        .children(tag)
-}
-
-fn continue_model_button(p: Paint) -> El {
-    let label = tr("Continue");
-    Button::new(label)
-        .variant(ButtonVariant::Contrast)
-        .label_with(move |font, ink| {
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(text(label).key("label").font(font).color(ink))
-                .child(
-                    rune::icon(&glyphs::ARROW_RIGHT, 15.0)
-                        .key("arrow")
-                        .color(ink),
-                )
-        })
-        .on_press(live::continue_model)
-        .build_push(p.k)
-        .key("continue")
-        .default_button()
-        .transition(arrives())
 }
 
 fn ready_page(p: Paint, s: &Onboard) -> El {
@@ -448,13 +324,46 @@ fn hold(p: Paint, s: &Onboard, sentence: &str, down: bool) -> El {
         ))
 }
 
+/// The real first run's `"Connect Soniox"`, on its first page and on
+/// "Almost ready": the API key form, held until a key is saved.
+fn key_page(p: Paint, s: &Onboard, live: &Live, waiting: bool) -> El {
+    let later = (live.holds() && s.granted).then(|| {
+        Button::new(tr("Set up later"))
+            .variant(ButtonVariant::Ghost)
+            .on_press(live::continue_without_key)
+            .build_push(p.k)
+            .key("set-up-later")
+    });
+    col()
+        .key(if waiting { "waiting" } else { "connect" })
+        .gap(22.0)
+        .items_center()
+        .child(flow_box(
+            if waiting {
+                "waiting-hud"
+            } else {
+                "download-hud"
+            },
+            1.24,
+            s,
+        ))
+        .child(heading(
+            p,
+            s,
+            "connect-head",
+            tr("Connect Soniox"),
+            lead(
+                p,
+                tr("Hex sends what you say to Soniox to turn it into text"),
+            ),
+        ))
+        .children(live.key_form.take())
+        .children(later)
+}
+
 fn download_page(p: Paint, s: &Onboard, waiting: bool) -> El {
-    if let Some(live) = s
-        .live
-        .as_ref()
-        .filter(|live| !waiting && live.model_step.shows_list())
-    {
-        return models_page(p, s, live);
+    if let Some(live) = s.live.as_ref() {
+        return key_page(p, s, live, waiting);
     }
     let d = download(s);
 
@@ -477,14 +386,11 @@ fn download_page(p: Paint, s: &Onboard, waiting: bool) -> El {
                     .font(LEAD)
                     .color(p.muted()),
             )
-            .child(if s.live.is_none() {
-                // The story's prototype has its other language by design.
-                language_capsule(p, d.language, Some(Onboard::cycle_language))
-            } else if s.live.as_ref().is_some_and(Live::switches_language) {
-                language_capsule(p, d.language, Some(live::cycle_language))
-            } else {
-                language_capsule::<Onboard>(p, d.language, None)
-            })
+            .child(language_capsule(
+                p,
+                d.language,
+                Some(Onboard::cycle_language),
+            ))
             .child(
                 text(tr("speech model"))
                     .key("post")
@@ -518,7 +424,7 @@ fn download_page(p: Paint, s: &Onboard, waiting: bool) -> El {
         .width_leads()
         .child(hex_meter(p, "meter", 18.0, d.fraction(), s.closed))
         .child(status_inner)
-        .children(super::first_screen::amount(p, s, d));
+        .children(super::first_screen::amount(p, d));
     // "Almost ready" receives the download back from the top bar as a
     // quiet bar, by that flight rather than a staggered entrance, with
     // "Watch another one" beside it.
@@ -528,52 +434,6 @@ fn download_page(p: Paint, s: &Onboard, waiting: bool) -> El {
         s.motion.staggered(progress_capsule, 2.0, 6.0)
     };
 
-    // A network that blocks the download: why, then retry or use a model
-    // file brought some other way (#894).
-    let retry = s.live.as_ref().filter(|live| live.failed).map(|live| {
-        let why = live
-            .failure
-            .clone()
-            .unwrap_or_else(|| tr("The download stopped.").to_owned());
-        col()
-            .key("download-failed")
-            .gap(12.0)
-            .items_center()
-            .transition(arrives())
-            .child(
-                text(why)
-                    .key("why")
-                    .font(LEAD)
-                    .color(p.muted())
-                    .align(rune::Align::Center)
-                    .wrap()
-                    .w(TRY_W),
-            )
-            .child(
-                row()
-                    .key("actions")
-                    .gap(10.0)
-                    .center_y()
-                    .child(
-                        Button::new(if live.using_file {
-                            tr("Adding model…")
-                        } else {
-                            tr("Use a model file…")
-                        })
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(live::use_file)
-                        .build_push(p.k)
-                        .key("use-file"),
-                    )
-                    .child(
-                        Button::new(tr("Try again"))
-                            .variant(ButtonVariant::Neutral)
-                            .on_press(live::retry_download)
-                            .build_push(p.k)
-                            .key("retry-download"),
-                    ),
-            )
-    });
     col()
         .key(if waiting { "waiting" } else { "download" })
         .gap(22.0)
@@ -593,8 +453,6 @@ fn download_page(p: Paint, s: &Onboard, waiting: bool) -> El {
         ))
         .child(after_flight(head, s))
         .child(progress_capsule)
-        .children(retry)
-        .children(without_model(p, s))
 }
 
 /// A sketch from `"Watch another one"`, the download up in the top pill.
@@ -612,39 +470,6 @@ fn sketch_page(p: Paint, s: &Onboard) -> El {
             lead(p, super::sketches::lead(s).unwrap_or_default()),
         ))
         .children(super::sketches::card(p, s))
-}
-/// The one way past a model that can't be had (#894): once its download
-/// failed or stalled, and every permission is ready, onboarding can finish
-/// without one.
-fn without_model(p: Paint, s: &Onboard) -> Option<El> {
-    s.live
-        .as_ref()
-        .filter(|live| s.granted && live.model_blocked())
-        .map(|_| {
-            col()
-                .key("without-model")
-                .gap(6.0)
-                .items_center()
-                .transition(arrives())
-                .child(
-                    Button::new(tr("Continue without a model"))
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(live::continue_without_model)
-                        .build_push(p.k)
-                        .key("continue-without-model"),
-                )
-                .child(
-                    text(tr(
-                        "Dictation won't work until you add a model with Add model file… in Settings.",
-                    ))
-                    .key("without-model-why")
-                    .font(DESCRIPTION)
-                    .color(p.muted())
-                    .align(rune::Align::Center)
-                    .wrap()
-                    .w(TRY_W),
-                )
-        })
 }
 
 fn demo_page(p: Paint, s: &Onboard) -> El {
@@ -1050,17 +875,5 @@ mod tests {
         const { assert!(HOT > 0.42) };
         let [x, y] = try_text_origin();
         assert!(x > TRY_FIELD_X && y > TRY_HUD[1] + 24.0);
-    }
-
-    /// On macOS, Back starts clear of the window's close, minimize and
-    /// zoom buttons (#4306); elsewhere it keeps the top bar's edge.
-    #[test]
-    fn back_clears_the_macos_window_buttons() {
-        let chrome = rune::Chrome {
-            traffic_lights: Some(super::super::super::sidebar::TRAFFIC_LIGHTS),
-            ..rune::Chrome::DEFAULT
-        };
-        assert!(back_x(true) >= chrome.titlebar_inset() + 8.0);
-        assert_eq!(back_x(false), 20.0);
     }
 }

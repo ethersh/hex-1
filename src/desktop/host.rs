@@ -1,8 +1,4 @@
 use crate::desktop::activity::DesktopActivity;
-use crate::transcription::models::{
-    ModelPreparationStage, TranscriptionModelId, TranscriptionSelection,
-};
-
 /// The Linux service's snapshot; Windows and macOS publish their own
 /// in-process.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -11,24 +7,10 @@ pub(crate) struct DesktopSnapshot {
     pub(crate) activity: DesktopActivity,
     pub(crate) listener: DesktopListenerSnapshot,
     pub(crate) operation_error: Option<String>,
-    pub(crate) transcription: DesktopTranscriptionSnapshot,
     pub(crate) update_status: DesktopUpdateStatus,
     /// What the staged dev build changed, while Restart to update shows.
     #[serde(default)]
     pub(crate) update_notes: Option<UpdateNotes>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct DesktopTranscriptionSnapshot {
-    pub(crate) downloaded_bytes: u64,
-    pub(crate) error: Option<String>,
-    pub(crate) preparation_stage: Option<ModelPreparationStage>,
-    pub(crate) selection: TranscriptionSelection,
-    pub(crate) preparing: Option<TranscriptionModelId>,
-    /// Where the loaded model runs; `None` before a load and once it is
-    /// unloaded, and on macOS, which `hex status` leaves out.
-    #[serde(default)]
-    pub(crate) backend: Option<crate::transcription::SpeechBackend>,
 }
 
 /// What the listener card and `hex status` say the listener is doing, on

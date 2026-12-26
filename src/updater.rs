@@ -519,7 +519,7 @@ impl Updater {
         let method = platform::method();
         let disabled = if option_env!("HEX_TEST_BUILD") == Some("1") || updates_off_by_env() {
             Some(DesktopUpdateStatus::Unavailable)
-        } else if crate::app_paths::is_local_build() {
+        } else if NEVER_UPDATES || crate::app_paths::is_local_build() {
             Some(DesktopUpdateStatus::SourceBuild)
         } else if managed_by_policy() {
             Some(DesktopUpdateStatus::Managed)
@@ -715,6 +715,10 @@ impl Updater {
         lock(&self.shared.core).install_on_quit();
     }
 }
+
+/// This fork never updates itself: the published Hex would replace it with
+/// the one that transcribes on the Mac.
+const NEVER_UPDATES: bool = true;
 
 /// `HEX_DISABLE_UPDATES=1` turns this launch's updater off, as a test build
 /// has it: no checks, no network, nothing offered. For copies of Hex that

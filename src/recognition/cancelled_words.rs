@@ -1,23 +1,17 @@
-//! A cancel has exactly one possible destination: retained local words. No
+//! A cancel has exactly one possible destination: retained words. No
 //! paste worker, context, script, recorder or route is available here.
 use crate::history::History;
-use crate::transcription::{engine::TranscriptionEngine, speech_detector};
-use std::sync::{
-    Arc,
-    mpsc::{self, SyncSender},
-};
+use std::sync::mpsc::{self, SyncSender};
 
 pub(crate) struct Writer {
     history: History,
     queue: SyncSender<(u64, Vec<f32>)>,
-    #[cfg(test)]
-    thread: std::thread::JoinHandle<()>,
 }
 impl Writer {
-    pub(crate) fn start(history: History, engine: Arc<TranscriptionEngine>) -> Option<Self> {
+    pub(crate) fn start(history: History) -> Option<Self> {
         let (queue, rx) = mpsc::sync_channel::<(u64, Vec<f32>)>(2);
         let owner = history.clone();
-        let _thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("cancelled-words".into())
             .spawn(move || {
                 while let Ok((generation, samples)) = rx.recv() {
@@ -26,18 +20,13 @@ impl Writer {
                     {
                         continue;
                     }
-                    if let Err(error) = recover(&owner, &engine, generation, samples) {
-                        tracing::warn!(%error,"could not recover cancelled words locally");
+                    if let Err(error) = recover(&owner, generation, samples) {
+                        tracing::warn!(%error,"could not recover cancelled words");
                     }
                 }
             })
             .ok()?;
-        Some(Self {
-            history,
-            queue,
-            #[cfg(test)]
-            thread: _thread,
-        })
+        Some(Self { history, queue })
     }
     /// Called only for the physical cancel decision of a shortcut recording.
     pub(crate) fn cancel(
@@ -53,40 +42,16 @@ impl Writer {
         }
         Ok(())
     }
-    #[cfg(test)]
-    pub(crate) fn drain(self) {
-        drop(self.queue);
-        self.thread.join().unwrap();
-    }
 }
 
-fn recover(
-    owner: &History,
-    engine: &TranscriptionEngine,
-    generation: u64,
-    samples: Vec<f32>,
-) -> color_eyre::Result<()> {
-    if samples.is_empty()
-        || samples.iter().all(|&s| s == 0.)
-        || !speech_detector::installed_speech(&samples)
-    {
+fn recover(owner: &History, generation: u64, samples: Vec<f32>) -> color_eyre::Result<()> {
+    if crate::transcription::holds_no_speech(&samples) {
         return Ok(());
     }
     let duration = samples.len() as u64 / 16;
-    let transcript = engine
-        .foreground(
-            samples,
-            Box::new(|model, clip| {
-                model
-                    .active()
-                    .ok_or("no local speech model")?
-                    .transcribe(clip)
-                    .map(crate::transcription::Heard::from)
-                    .map_err(|e| e.to_string())
-            }),
-        )?
-        .wait()
-        .map_err(|e| color_eyre::eyre::eyre!(e))?;
+    let (_, selection) = crate::app_settings::transcription_selection();
+    let stale = || owner.cancel_generation() != Some(generation);
+    let transcript = crate::transcription::transcribe(&selection, &samples, &stale)?;
     owner.keep_cancelled_words(generation, transcript.text, duration)?;
     Ok(())
 }

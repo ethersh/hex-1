@@ -15,7 +15,6 @@ use crate::dictation::{
     CHUNK_GAP_TOLERANCE, ClipSource, DictationCapture, DictationClip, Finish, MAX_PADDED_GAP,
 };
 use crate::suppression::PendingInputEvents;
-use crate::transcription::engine::TranscriptionEngine;
 
 mod bluetooth_policy;
 mod first_audio;
@@ -62,7 +61,7 @@ pub enum DictationAudioEvent {
         /// The kept clip is a recording shortcut's: transcribe and copy it
         /// instead of dropping it. A programmatic clip belongs to its owner's
         /// `/finish`. Still true with `kept` empty once the shortcut's finish
-        /// took the clip ([`DictationAudio::take_kept_hotkey_for`]).
+        /// took the clip ([`DictationAudio::take_kept_hotkey`]).
         keep_hotkey: bool,
     },
     Reopened,
@@ -223,7 +222,6 @@ struct Owner {
     recognition_overflowed: bool,
     pending_input: PendingInputEvents,
     last_captured_through: Option<CaptureInstant>,
-    engine: Option<Arc<TranscriptionEngine>>,
     hotkey_remote: bool,
     /// When the stream last opened or reopened, while it is open.
     stream_opened_at: Option<Instant>,
@@ -291,7 +289,6 @@ impl DictationAudio {
         recording_environment: RecordingEnvironmentController,
         listener: ListenerQueues,
         release_while_idle: bool,
-        engine: Option<Arc<TranscriptionEngine>>,
     ) -> Result<Self> {
         let ListenerQueues {
             pending_input,
@@ -317,7 +314,6 @@ impl DictationAudio {
             recording_environment,
             pending_input,
             release_while_idle,
-            engine,
             wake,
         )
     }
@@ -328,7 +324,6 @@ impl DictationAudio {
         recording_environment: RecordingEnvironmentController,
         pending_input: PendingInputEvents,
         release_while_idle: bool,
-        engine: Option<Arc<TranscriptionEngine>>,
         wake: ListenerWake,
     ) -> Result<Self> {
         let (owner, mut audio) = Owner::new(
@@ -337,7 +332,6 @@ impl DictationAudio {
             recording_environment,
             pending_input,
             release_while_idle,
-            engine,
             wake,
         );
         POLICY_LISTENERS
@@ -547,11 +541,8 @@ impl DictationAudio {
     /// nothing to finish takes it here, with its own target and context,
     /// before any later start makes that notification stale. The event stays
     /// queued, still reporting the loss, with `keep_hotkey` and no clip.
-    /// Near-silent audio stays in the event for a local capture, which reports
-    /// the failure; for a remote-pinned shortcut (`remote_pinned`) it is kept
-    /// so its model can transcribe the whole clip, as in
-    /// [`DictationClip::is_near_silent_for`].
-    pub fn take_kept_hotkey_for(&self, remote_pinned: bool) -> Option<DictationClip> {
+    /// Near-silent audio stays in the event, which reports the failure.
+    pub fn take_kept_hotkey(&self) -> Option<DictationClip> {
         let generation = self.capture_generation();
         let mut deferred = self
             .deferred
@@ -565,9 +556,7 @@ impl DictationAudio {
                 kept,
                 keep_hotkey: true,
             } if *capture_generation == generation
-                && kept
-                    .as_ref()
-                    .is_some_and(|clip| !clip.is_near_silent_for(remote_pinned)) =>
+                && kept.as_ref().is_some_and(|clip| !clip.is_near_silent()) =>
             {
                 kept.take()
             }
@@ -658,7 +647,6 @@ impl Owner {
         recording_environment: RecordingEnvironmentController,
         pending_input: PendingInputEvents,
         release_while_idle: bool,
-        engine: Option<Arc<TranscriptionEngine>>,
         wake: ListenerWake,
     ) -> (Self, DictationAudio) {
         let state = Arc::new(State {
@@ -706,7 +694,6 @@ impl Owner {
             recognition_overflowed: false,
             pending_input,
             last_captured_through: None,
-            engine,
             hotkey_remote: false,
             stream_opened_at,
             first_audio: FirstAudio::default(),
@@ -1129,9 +1116,9 @@ impl Owner {
                 ) && self.capture.is_intentional()
                     && !crate::dictation::screen_vocabulary::awaiting_read()
                     && !self.hotkey_remote
-                    && let Some(engine) = &self.engine
                 {
-                    self.capture.begin_stream(engine);
+                    self.capture
+                        .begin_stream(crate::dictation::stream::options_now);
                 }
                 if self.first_audio.arrived(&samples, Instant::now())
                     && matches!(self.slot, CaptureSlot::Recording { .. })
@@ -1430,7 +1417,6 @@ impl OwnerForTest {
             RecordingEnvironmentController::for_test(),
             PendingInputEvents::default(),
             true,
-            None,
             ListenerWake::default(),
         );
         audio.state.recovering.store(false, Ordering::Release);
@@ -1500,7 +1486,6 @@ pub(crate) mod tests {
             RecordingEnvironmentController::for_test(),
             PendingInputEvents::default(),
             false,
-            None,
             ListenerWake::default(),
         );
         input.state.recovering.store(false, Ordering::Release);
@@ -1578,13 +1563,10 @@ pub(crate) mod tests {
 
     #[test]
     fn hotkey_captures_stream_once_intentional_and_others_do_not() {
-        use crate::transcription::engine::Command as EngineCommand;
         for kind in [CaptureKind::Hotkey, CaptureKind::Programmatic] {
             for cancel in [false, true] {
                 let hotkey = matches!(kind, CaptureKind::Hotkey);
-                let (engine, commands) = TranscriptionEngine::for_test();
                 let (mut owner, _input, _samples) = owner_for_test(true);
-                owner.engine = Some(Arc::new(engine));
                 let at = capture_time();
                 assert!(control(&mut owner, |reply| Command::Start {
                     at,
@@ -1600,8 +1582,8 @@ pub(crate) mod tests {
                     });
                 };
                 chunk(&mut owner);
-                // A short tap or chord never reaches the model.
-                assert!(commands.try_iter().next().is_none());
+                // A short tap or chord never opens a stream.
+                assert!(!owner.capture.is_streaming());
                 control(&mut owner, |reply| Command::BecomeIntentional {
                     at: at + crate::dictation::MINIMUM_HOLD_DURATION,
                     reply,
@@ -1609,6 +1591,7 @@ pub(crate) mod tests {
                 for _ in 0..100 {
                     chunk(&mut owner);
                 }
+                assert_eq!(owner.capture.is_streaming(), hotkey, "{cancel}");
                 let mut stream = None;
                 if cancel {
                     control(&mut owner, |reply| Command::Cancel { reply });
@@ -1624,16 +1607,7 @@ pub(crate) mod tests {
                     };
                     stream = clip.take_stream();
                 }
-                let received = commands.try_iter().collect::<Vec<_>>();
-                let count = |matches: fn(&EngineCommand) -> bool| {
-                    received.iter().filter(|command| matches(command)).count()
-                };
-                let begun = count(|command| matches!(command, EngineCommand::Begin { .. }));
-                let feeds = count(|command| matches!(command, EngineCommand::Feed { .. }));
-                let cancels = count(|command| matches!(command, EngineCommand::Cancel { .. }));
-                assert_eq!(begun, usize::from(hotkey), "{cancel}");
-                assert_eq!(feeds > 0, hotkey, "{cancel}");
-                assert_eq!(cancels, usize::from(hotkey && cancel), "{cancel}");
+                assert!(!owner.capture.is_streaming());
                 assert_eq!(stream.is_some(), hotkey && !cancel, "{cancel}");
             }
         }
@@ -1641,12 +1615,9 @@ pub(crate) mod tests {
 
     #[test]
     fn marked_captures_are_intentional_without_a_hold() {
-        use crate::transcription::engine::Command as EngineCommand;
         // Open microphone: intentional at once, so it streams and a stop
         // shorter than the hold threshold still transcribes.
-        let (engine, commands) = TranscriptionEngine::for_test();
         let (mut owner, _input, _samples) = owner_for_test(true);
-        owner.engine = Some(Arc::new(engine));
         let at = capture_time();
         start(&mut owner, at);
         assert!(control(&mut owner, |reply| Command::MarkIntentional {
@@ -1660,11 +1631,7 @@ pub(crate) mod tests {
             samples: vec![0.25; 2_400],
             captured_through: through,
         });
-        assert!(
-            commands
-                .try_iter()
-                .any(|command| matches!(command, EngineCommand::Begin { .. }))
-        );
+        assert!(owner.capture.is_streaming());
         assert!(matches!(
             control(&mut owner, |reply| Command::Finish {
                 tail: Duration::ZERO,
@@ -2052,70 +2019,6 @@ pub(crate) mod tests {
         control(owner, |reply| Command::Finish { at, tail, reply })
     }
 
-    /// Drives synthetic device chunks through the real microphone timeline
-    /// and the Hold shortcut's own Escape decision, without installing a tap.
-    #[cfg(hex_capture)]
-    pub(crate) fn cancel_fixture(pcm: &[f32], writer: crate::recognition::cancelled_words::Writer) {
-        use crate::{
-            app_settings::{HotkeyModifiers, RuntimeHotkey},
-            suppression::{DictationHotkey, HotkeyAction, InputEvent},
-        };
-        let (mut owner, input, _feed) = owner_for_test(true);
-        let at = capture_time();
-        owner.handle_input(RecoveringAudioInputEvent::Chunk {
-            samples: vec![0.; 480],
-            captured_through: at,
-        });
-        let flags = 1 << 19;
-        let mut key = DictationHotkey::with_binding(
-            false,
-            at,
-            false,
-            RuntimeHotkey {
-                modifiers: HotkeyModifiers::option(),
-                key_code: None,
-            },
-        );
-        assert_eq!(
-            key.process(InputEvent::Flags(flags), at),
-            Some(HotkeyAction::Start)
-        );
-        start(&mut owner, at);
-        let mut count = 0;
-        for chunk in pcm.chunks(480) {
-            count += chunk.len();
-            owner.handle_input(RecoveringAudioInputEvent::Chunk {
-                samples: chunk.to_vec(),
-                captured_through: at + Duration::from_secs_f64(count as f64 / 48_000.),
-            });
-        }
-        let boundary = at + Duration::from_secs_f64(count as f64 / 48_000.);
-        assert_eq!(
-            key.process(
-                InputEvent::Key {
-                    code: 53,
-                    down: true,
-                    flags
-                },
-                boundary
-            ),
-            Some(HotkeyAction::CancelShortcut)
-        );
-        // A delayed key delivery cannot pick up the next 100 ms of audio.
-        owner.handle_input(RecoveringAudioInputEvent::Chunk {
-            samples: vec![0.75; 4800],
-            captured_through: boundary + Duration::from_millis(100),
-        });
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                writer.cancel(&input, boundary).unwrap();
-                assert!(!input.is_recording());
-                writer.drain();
-            });
-            OwnerForTest(owner).serve(1);
-        });
-    }
-
     #[test]
     fn release_waits_for_its_tail_and_keeps_no_later_audio() {
         let (mut owner, input, samples) = owner_for_test(true);
@@ -2452,7 +2355,6 @@ pub(crate) mod tests {
             RecordingEnvironmentController::for_test(),
             PendingInputEvents::default(),
             false,
-            None,
             ListenerWake::default(),
         )
         .expect("a missing microphone should enter recovery, not stop the listener");
@@ -2503,7 +2405,6 @@ pub(crate) mod tests {
                 RecordingEnvironmentController::for_test(),
                 pending_input,
                 false,
-                None,
                 ListenerWake::default(),
             )
             .unwrap();
@@ -2626,7 +2527,6 @@ pub(crate) mod tests {
             RecordingEnvironmentController::for_test(),
             PendingInputEvents::default(),
             false,
-            None,
             ListenerWake::default(),
         )
         .unwrap();
@@ -2900,18 +2800,13 @@ pub(crate) mod tests {
         }));
         assert!(matches!(finished.recv().unwrap(), Finish::Discard));
 
-        let clip = input
-            .take_kept_hotkey_for(false)
-            .expect("the shortcut's kept clip");
+        let clip = input.take_kept_hotkey().expect("the shortcut's kept clip");
         assert!(
             (295..=305).contains(&clip.duration_ms()),
             "{}",
             clip.duration_ms()
         );
-        assert!(
-            input.take_kept_hotkey_for(false).is_none(),
-            "taken only once"
-        );
+        assert!(input.take_kept_hotkey().is_none(), "taken only once");
         assert!(
             input
                 .take_loss()

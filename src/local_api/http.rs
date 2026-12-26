@@ -14,7 +14,6 @@ pub(super) struct HttpRequest {
     pub(super) host: Option<String>,
     pub(super) authorization: Option<String>,
     pub(super) dictation_token: Option<String>,
-    pub(super) stream_token: Option<String>,
     pub(super) content_type: Option<String>,
     pub(super) content_length: Option<usize>,
     pub(super) body_prefix: Vec<u8>,
@@ -258,7 +257,6 @@ pub(super) fn read_request_until(
     let mut host = None;
     let mut authorization = None;
     let mut dictation_token = None;
-    let mut stream_token = None;
     let mut content_type = None;
     let mut content_length = None;
     for (index, line) in lines.enumerate() {
@@ -278,11 +276,6 @@ pub(super) fn read_request_until(
                 return Err(RequestReadError::Invalid);
             }
             dictation_token = Some(value.trim().to_owned());
-        } else if name.eq_ignore_ascii_case("x-hex-stream-token") {
-            if stream_token.is_some() {
-                return Err(RequestReadError::Invalid);
-            }
-            stream_token = Some(value.trim().to_owned());
         } else if name.eq_ignore_ascii_case("content-type") {
             content_type = Some(value.trim().to_owned());
         } else if name.eq_ignore_ascii_case("content-length") {
@@ -309,7 +302,6 @@ pub(super) fn read_request_until(
         host,
         authorization,
         dictation_token,
-        stream_token,
         content_type,
         content_length,
         body_prefix,

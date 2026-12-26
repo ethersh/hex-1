@@ -1,6 +1,6 @@
 //! The first run's state machine in the window: [`Tour`] feeds
-//! `onboarding::Flow` the permissions and the model download, starts the
-//! download, asks for permissions, relaunches when macOS needs it, watches
+//! `onboarding::Flow` the permissions and whether an API key is saved, asks
+//! for permissions, relaunches when macOS needs it, watches
 //! the practice dictation, and records completion. The first run the person
 //! sees is the onboarding story over it ([`onboarding_kit::live`]), the one
 //! onboarding on every OS.
@@ -9,13 +9,10 @@
 
 use std::time::{Duration, Instant};
 
-use super::Request;
 use super::Ui;
 use super::platform::{PlatformRequest, PlatformState};
 use crate::app_settings::AppSettings;
-use crate::desktop::onboarding::{
-    Effect, Flow, Input, ItemStatus, ModelProgress, PermissionState, SetupItem, Step,
-};
+use crate::desktop::onboarding::{Effect, Flow, Input, PermissionState, SetupItem, Step};
 
 /// How long the ready check shows before setup moves on.
 const ADVANCE_BEAT: Duration = Duration::from_millis(700);
@@ -64,55 +61,10 @@ impl Tour {
     }
 }
 
-pub(super) fn progress(ui: &Ui) -> (bool, ModelProgress) {
-    let ready = ui.picker.selected_ready(&ui.settings);
-    let selected = crate::transcription::models::validate(&ui.settings.transcription).ok();
-    let transcription = ui.view.as_ref().map(|view| &view.transcription);
-    let downloading = selected.and_then(|model| {
-        (transcription.and_then(|t| t.preparing) == Some(model.id)).then(|| {
-            model.download_bytes().map_or(0.0, |bytes| {
-                (transcription.map_or(0, |t| t.downloaded_bytes) as f32 / bytes as f32)
-                    .clamp(0.0, 1.0)
-            })
-        })
-    });
-    (
-        ready,
-        ModelProgress {
-            downloading,
-            failed: downloading.is_none() && transcription.is_some_and(|t| t.error.is_some()),
-        },
-    )
-}
-
-/// Feeds the flow fresh permission and model state; true when the tour
+/// Feeds the flow fresh permission and key state; true when the tour
 /// changed.
 pub(super) fn poll(ui: &mut Ui) -> bool {
-    // Onboarding looks for models already on this computer once, and holds
-    // its own download until the scan answers; with one found, the model
-    // list (`found_choice`) starts the row the person picks.
-    if ui.tour.is_some() {
-        super::found::scan_for_setup(ui);
-        // Only until setup: past it, the recommended model downloads.
-        let held = (ui.found.scanning() || !ui.found.models.is_empty())
-            && ui
-                .tour
-                .as_ref()
-                .is_some_and(|tour| matches!(tour.flow.step(), Step::Welcome | Step::Setup));
-        let choosing = super::found_choice::offered(
-            ui,
-            ui.tour
-                .as_ref()
-                .map_or(ItemStatus::Todo, |tour| tour.flow.view().model),
-        );
-        if choosing && ui.found.recommended.is_none() {
-            ui.found.recommended = Some(ui.settings.transcription.clone());
-        }
-        if let Some(tour) = &mut ui.tour {
-            tour.flow.hold_download(held);
-        }
-    }
-    let (ready, model) = progress(ui);
+    let ready = ui.picker.selected_ready(&ui.settings);
     let status = ui.platform.setup_status(ready);
     let accessibility_stale = ui
         .platform
@@ -127,7 +79,7 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
     tour.flow.set_post_event_split(accessibility_split);
     tour.flow
         .set_post_event_restart_done(accessibility_restart_done);
-    let mut effect = tour.flow.on(Input::Status(status, model));
+    let mut effect = tour.flow.on(Input::Status(status));
     tour.flow.set_accessibility_stale(accessibility_stale);
     if tour
         .advance_at
@@ -173,30 +125,6 @@ fn remember_step(ui: &Ui, before: Step) {
 
 fn apply(ui: &mut Ui, effect: Effect) {
     match effect {
-        Effect::DownloadModel => {
-            // The model onboarding's choice picked, else the recommended one.
-            let selection = ui
-                .found
-                .choice
-                .take()
-                .unwrap_or_else(|| ui.settings.transcription.clone());
-            match crate::transcription::models::validate(&selection) {
-                Ok(_) => ui.send(Request::ChooseModel {
-                    model: selection.model,
-                    language: selection.language,
-                }),
-                // A model this build can't run (a found file whose Labs switch
-                // is off, an import that is gone) must say so: left alone, the
-                // tour waits on a download that never starts.
-                Err(error) => {
-                    ui.found.picked = None;
-                    ui.found.error = Some(format!("{error:#}"));
-                    if let Some(tour) = &mut ui.tour {
-                        tour.flow.model_failed();
-                    }
-                }
-            }
-        }
         Effect::AdvanceSoon => {
             if let Some(tour) = &mut ui.tour {
                 tour.advance_at = Some(Instant::now());
@@ -230,9 +158,9 @@ pub(super) fn close(ui: &mut Ui, finished: bool) {
     ui.first_run = None;
 }
 
-/// A first run at `step`, with the selected model not yet installed.
-pub(super) fn fixture(ui: &mut Ui, step: Step, downloading: bool) {
-    ui.picker.installed = Some(Vec::new());
+/// A first run at `step`, with no API key saved.
+pub(super) fn fixture(ui: &mut Ui, step: Step) {
+    ui.picker.api_key.saved = Some(false);
     let status = ui.platform.setup_status(false);
     let mut flow = Flow::new(
         Step::Welcome,
@@ -240,27 +168,10 @@ pub(super) fn fixture(ui: &mut Ui, step: Step, downloading: bool) {
         ui.platform.caps.permissions,
         ui.platform.caps.practice_dictation,
     );
-    flow.hold_download(!ui.found.models.is_empty());
     if step != Step::Welcome {
         flow.on(Input::Continue);
     }
     ui.tour = Some(Tour::new(flow));
-    if downloading {
-        input(ui, Input::Grant(SetupItem::Model));
-        set_downloaded(ui, 62);
-        poll(ui);
-    }
-}
-
-pub(super) fn set_downloaded(ui: &mut Ui, percent: u64) {
-    if let Some(view) = &mut ui.view {
-        let model = ui.settings.transcription.model;
-        let bytes = crate::transcription::models::definition(model)
-            .download_bytes()
-            .unwrap_or(0);
-        view.transcription.preparing = Some(model);
-        view.transcription.downloaded_bytes = bytes * percent / 100;
-    }
 }
 
 /// The macOS tour's states, walked as a person would.
@@ -271,7 +182,7 @@ pub(super) enum MacStep {
     SetupDenied,
     /// Every permission on, Accessibility waiting for a restart.
     SetupRestart,
-    /// Every permission on, the model still downloading.
+    /// Every permission on, no API key saved yet.
     SetupWaiting,
     TryIt,
     /// The shortcut listener failed after setup.
@@ -316,9 +227,8 @@ pub(super) fn mac_fixture(ui: &mut Ui, state: MacStep) {
         },
     };
     ui.platform.permissions = fresh;
-    ui.picker.installed = Some(Vec::new());
+    ui.picker.api_key.saved = Some(false);
     ui.tour = Some(Tour::new(Flow::new(Step::Welcome, fresh, true, true)));
-    // The tour starts the download as soon as it sees no model.
     poll(ui);
     input(ui, Input::Continue);
     if state == MacStep::SetupStale {
@@ -329,14 +239,7 @@ pub(super) fn mac_fixture(ui: &mut Ui, state: MacStep) {
             .note_stale(crate::desktop::onboarding::PermissionKind::Accessibility);
     }
     ui.platform.permissions = permissions;
-    if installed {
-        ui.picker.installed = Some(vec![ui.settings.transcription.model]);
-        if let Some(view) = &mut ui.view {
-            view.transcription.preparing = None;
-        }
-    } else {
-        set_downloaded(ui, 31);
-    }
+    ui.picker.api_key.saved = Some(installed);
     poll(ui);
     if installed {
         input(ui, Input::Continue);
@@ -360,6 +263,7 @@ pub(super) fn mac_fixture(ui: &mut Ui, state: MacStep) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::onboarding::ItemStatus;
 
     #[test]
     fn mac_stale_fixture_marks_accessibility_stale_and_dispatches_reset() {

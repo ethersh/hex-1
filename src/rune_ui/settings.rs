@@ -19,7 +19,6 @@ use crate::desktop::host::{
 };
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::dictation::ShortcutMode;
-use crate::transcription::models::{self as transcription_models, ModelPreparationStage};
 
 mod grants;
 
@@ -634,10 +633,10 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
     } else {
         None
     };
-    let no_model = !remote && super::general::missing_model(ui).is_some();
+    let no_key = super::api_key::missing(ui);
     let hint = match (running, ui.settings.shortcut_mode) {
         _ if remote_hint.is_some() => remote_hint.unwrap_or_default(),
-        _ if no_model => tr("Hex can't dictate until a speech model is installed").to_string(),
+        _ if no_key => tr("Hex can't listen until you add your Soniox API key").to_string(),
         _ if !ui.records_shortcuts() => {
             tr("Ready anywhere · Use your desktop's shortcuts to dictate").to_string()
         }
@@ -705,7 +704,7 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
         .py(8.0)
         .gap(12.0)
         .center_y()
-        .child(status_dot(if running && !no_model {
+        .child(status_dot(if running && !no_key {
             p.success()
         } else {
             p.muted()
@@ -726,7 +725,7 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
                     text(hint)
                         .key("hint")
                         .font(DESCRIPTION)
-                        .color(if no_model { p.danger() } else { p.muted() })
+                        .color(if no_key { p.danger() } else { p.muted() })
                         .wrap(),
                 )
                 .children(failure.map(|(failure, color)| {
@@ -876,110 +875,6 @@ pub(super) fn command_row(
     setting_row(p, key, title, Some(description), lines)
 }
 
-/// Lists keyboard input sources every few seconds while General shows the
-/// switching rows. The window lists them itself on Windows and Linux.
-#[cfg(not(target_os = "macos"))]
-pub(super) fn poll_input_sources(ui: &mut Ui, clock: f64) -> bool {
-    let switching =
-        ui.platform.caps.keyboard_model_switching && ui.settings.keyboard_model_switching.enabled;
-    if !switching {
-        let changed = !ui.platform.input_sources.is_empty();
-        ui.platform.input_sources.clear();
-        return changed;
-    }
-    if ui.pane != super::Pane::General
-        || !ui.live()
-        || !ui.is_on_screen()
-        || clock < ui.input_sources_listed_at + 2.0
-    {
-        return false;
-    }
-    ui.input_sources_listed_at = clock;
-    let listed = crate::keyboard_input_sources::enabled();
-    let changed = ui.platform.input_sources != listed;
-    ui.platform.input_sources = listed;
-    changed
-}
-
-/// One row per enabled input source: "Don't switch" or an installed model,
-/// then a language that model supports, as the Language row offers it.
-pub(super) fn input_source_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<El> {
-    ui.platform
-        .input_sources
-        .iter()
-        .enumerate()
-        .map(|(index, source)| {
-            let mapped = ui
-                .settings
-                .keyboard_model_switching
-                .mappings
-                .get(&source.id)
-                .cloned();
-            let source_id = source.id.clone();
-            let key = format!("input-source{index}");
-            let model_key = format!("input-source-model{index}");
-            let language_key = format!("input-source-language{index}");
-            // No icon of its own: the name starts on the title rail, as the
-            // rows around it do.
-            super::controls::nested(super::speech_model::setting(
-                ui,
-                p,
-                super::speech_model::SpeechRow {
-                    key: &key,
-                    model_key: &model_key,
-                    language_key: &language_key,
-                    title: &source.name,
-                    description: None,
-                    choice: mapped,
-                    empty_label: tr("Don't switch"),
-                    model_menu: Menu::InputSourceModel(index),
-                    language_menu: Menu::InputSourceLanguage(index),
-                },
-                |model, fallback| source.language_for(model, fallback),
-                move |ui, choice| {
-                    ui.update(|settings| match choice {
-                        Some(choice) => {
-                            settings
-                                .keyboard_model_switching
-                                .mappings
-                                .insert(source_id.clone(), choice);
-                        }
-                        None => {
-                            settings
-                                .keyboard_model_switching
-                                .mappings
-                                .remove(&source_id);
-                        }
-                    });
-                },
-                layer,
-            ))
-        })
-        .collect()
-}
-
-/// The speech model row's description: preparation progress or its error.
-pub(super) fn transcription_status(ui: &Ui, p: Paint) -> Option<(String, rune::Color)> {
-    let transcription = &ui.view.as_ref()?.transcription;
-    if let Some(error) = &transcription.error {
-        return Some((error.clone(), p.danger()));
-    }
-    let Some(model) = transcription.preparing else {
-        return super::model_import::selection_notice(ui).map(|notice| (notice, p.warning()));
-    };
-    let name = transcription_models::definition(model).name.to_string();
-    let stage = match transcription.preparation_stage {
-        Some(ModelPreparationStage::Verifying) => tr("Verifying model").to_string(),
-        Some(ModelPreparationStage::Loading) => tr("Loading model").to_string(),
-        _ => format!(
-            "{} {:.0} MB",
-            tr("Downloading"),
-            transcription.downloaded_bytes as f64 / 1_000_000.0
-        ),
-    };
-    Some((format!("{name} · {stage}"), p.accent()))
-}
-
 /// What a recorder shows; each change rolls up into it from below.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Face {
@@ -1035,7 +930,6 @@ pub(super) fn hotkey_key(target: ShortcutTarget) -> &'static str {
         #[cfg(all(hex_capture, target_os = "macos"))]
         ShortcutTarget::CaptureReplay => "capture-replay-hotkey",
         ShortcutTarget::SecondDictation => "second-dictation-hotkey",
-        ShortcutTarget::ModelSwitch => "model-switch-hotkey",
         #[cfg(target_os = "macos")]
         ShortcutTarget::Translate => "translate-hotkey",
         ShortcutTarget::Meeting => "meeting-hotkey",

@@ -261,6 +261,7 @@ pub(crate) fn runtime() -> (bool, RemoteTranscriptionSettings) {
     (dictation, settings)
 }
 
+#[cfg(not(test))]
 pub(crate) fn runtime_enabled() -> bool {
     RUNTIME
         .get_or_init(|| RwLock::new((false, false, RemoteTranscriptionSettings::default())))

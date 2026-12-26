@@ -255,50 +255,6 @@ pub(super) fn summary(ui: &Ui) -> String {
     }
 }
 
-/// Why the list doesn't reach transcription, when the selected model takes
-/// none (Parakeet biases toward it; Whisper and Qwen3-ASR read it as a
-/// prompt), unless its "sounds like" spellings are corrected after each run
-/// anyway (Labs › Misheard as for every model).
-pub(super) fn unused_note(ui: &Ui) -> Option<String> {
-    let model = crate::transcription::models::definition(ui.settings.transcription.model);
-    (!model.uses_vocabulary() && !spellings_corrected(ui)).then(|| {
-        tr_fill(
-            "{} doesn't use these terms. Rewriting and search still do.",
-            &model.name,
-        )
-    })
-}
-
-/// How many terms the selected model reads, when that is fewer than the
-/// list holds: Parakeet's bias cap, or Whisper's and Qwen3-ASR's prompt
-/// budget, as transcription applies them.
-fn budget_note(ui: &Ui) -> Option<String> {
-    if spellings_corrected(ui) {
-        // Every listed spelling is corrected; there is no term budget.
-        return None;
-    }
-    ui.vocabulary.with_projection(|entries, _| {
-        let read = crate::transcription::models::definition(ui.settings.transcription.model)
-            .vocabulary_terms_read(entries);
-        (read < entries.len()).then(|| {
-            tr_named(
-                "This model reads the first {read} of {total} terms",
-                &[
-                    ("read", &read.to_string()),
-                    ("total", &entries.len().to_string()),
-                ],
-            )
-        })
-    })
-}
-
-/// Whether the selected model reads no vocabulary but has its "sounds like"
-/// spellings corrected after each run (Labs › Misheard as for every model).
-fn spellings_corrected(ui: &Ui) -> bool {
-    let model = crate::transcription::models::definition(ui.settings.transcription.model);
-    !model.uses_vocabulary() && crate::labs::Feature::VocabularySpellings.on(&ui.settings)
-}
-
 /// Opens the sheet alone, with an empty row to type into when the list is
 /// empty.
 pub(crate) fn open(ui: &mut Ui) {
@@ -787,7 +743,7 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
         )
         .default_button(),
     );
-    let mut heading = col()
+    let heading = col()
         .key("heading")
         .px(METRICS.row_px)
         .mt(4.0 - MODAL.gap)
@@ -801,16 +757,6 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
             .color(p.muted())
             .wrap(),
         );
-    let unused = unused_note(ui).or_else(|| budget_note(ui));
-    if let Some(unused) = unused {
-        heading = heading.child(
-            text(unused)
-                .key("unused")
-                .font(p.description())
-                .color(p.muted())
-                .wrap(),
-        );
-    }
     let mut body = vec![heading, terms];
     if ui.vocabulary.clamped() {
         body.push(note(
@@ -1098,61 +1044,6 @@ mod tests {
         assert!(ui.vocabulary.rows.is_empty());
         ui.vocabulary.field(ids[0], true).text = "late".into();
         assert!(ui.vocabulary.project().is_empty());
-    }
-
-    #[test]
-    fn the_sheet_says_how_many_terms_the_model_reads() {
-        use crate::transcription::models::TranscriptionModelId;
-        let mut ui = ui();
-        let entries: Vec<_> = (0..52)
-            .map(|n| VocabularyEntry {
-                term: format!("A longer project name {n}"),
-                sounds_like: Vec::new(),
-            })
-            .collect();
-        ui.vocabulary = VocabularyEditor::new(&entries);
-        ui.settings.transcription.model = TranscriptionModelId::WhisperLargeV3Turbo;
-        let read = vocabulary::terms_read(&entries, "whisper");
-        assert!(read < entries.len());
-        assert_eq!(
-            budget_note(&ui).unwrap(),
-            format!("This model reads the first {read} of 52 terms")
-        );
-        ui.settings.transcription.model = TranscriptionModelId::ParakeetV3;
-        assert_eq!(budget_note(&ui), None);
-        for n in 52..140 {
-            ui.vocabulary
-                .push(TextEdit::new(format!("Extra {n}")), TextEdit::default());
-        }
-        assert_eq!(
-            budget_note(&ui).unwrap(),
-            "This model reads the first 128 of 140 terms"
-        );
-        ui.settings.transcription.model = TranscriptionModelId::GigaAmV3;
-        assert!(unused_note(&ui).is_some());
-    }
-
-    #[test]
-    fn a_model_without_a_vocabulary_slot_uses_the_list_only_with_its_lab_on() {
-        use crate::transcription::models::TranscriptionModelId;
-        let mut ui = ui();
-        ui.vocabulary = VocabularyEditor::new(&[VocabularyEntry {
-            term: "Wealthsimple".into(),
-            sounds_like: vec!["well simple".into()],
-        }]);
-        for model in [
-            TranscriptionModelId::CohereTranscribe2,
-            TranscriptionModelId::CohereTranscribe2Nano,
-            TranscriptionModelId::GigaAmV3,
-            TranscriptionModelId::AppleSpeech,
-        ] {
-            ui.settings.transcription.model = model;
-            ui.settings.labs.vocabulary_spellings = false;
-            assert!(unused_note(&ui).is_some(), "{model:?}");
-            ui.settings.labs.vocabulary_spellings = true;
-            assert_eq!(unused_note(&ui), None, "{model:?}");
-            assert_eq!(budget_note(&ui), None, "{model:?}");
-        }
     }
 
     #[test]

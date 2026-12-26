@@ -27,7 +27,7 @@ use super::{Pump, Request, RuntimeHandle, show, window_visible};
 /// How long a command waits for the listener's answer.
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(3);
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(1);
-/// How long `meetings record|stop` and `model use` wait to confirm, inside
+/// How long `meetings record|stop` wait to confirm, inside
 /// the local API's own control deadline.
 const CONFIRM_WAIT: Duration = Duration::from_secs(8);
 /// Lets the local API write the reply before Hex quits.
@@ -97,7 +97,6 @@ impl Pump {
                     );
                     if quitting {
                         thread::sleep(QUIT_GRACE);
-                        let _ = runtime.send(Request::CancelModel);
                         super::quit();
                     }
                 });
@@ -224,136 +223,6 @@ impl Pump {
             }
             ControlCommand::SettingsApply { values } => {
                 Some(reply_with(self.apply_settings(&values)))
-            }
-            ControlCommand::ModelList => Some(reply_with(load().map(|settings| {
-                let mut models = control::model_infos(&settings.transcription);
-                if crate::app_settings::remote_transcription_enabled(&settings) {
-                    for model in &mut models {
-                        model.selected = false;
-                    }
-                }
-                ControlReply::Models { models }
-            }))),
-            ControlCommand::ModelUse { model, language } => {
-                let (selection, languages) = match load().and_then(|settings| {
-                    control::model_request(&settings, &model, language.as_deref())
-                }) {
-                    Ok(request) => request,
-                    Err(error) => return Some(error.into()),
-                };
-                let definition = crate::transcription::models::definition(selection.model);
-                if !crate::transcription::readiness::readiness(&definition, &selection.language)
-                    .installed
-                {
-                    return Some(ControlReply::error(
-                        "not-installed",
-                        format!(
-                            "{} isn't installed; `hex model install {}` downloads it ({})",
-                            definition.name,
-                            selection.model.as_str(),
-                            definition.size_label()
-                        ),
-                    ));
-                }
-                // `--language en,es`: the languages Auto picks among.
-                if let Some(list) = languages
-                    && let Err(error) = self.set_setting("labs.auto_languages", &list.join(","))
-                {
-                    return Some(error.into());
-                }
-                start_model_use(runtime, selection, reply)
-            }
-            ControlCommand::ModelInstall { model, language } => {
-                let (selection, languages) = match load().and_then(|settings| {
-                    control::model_request(&settings, &model, language.as_deref())
-                }) {
-                    Ok(request) => request,
-                    Err(error) => return Some(error.into()),
-                };
-                if let Some(list) = languages
-                    && let Err(error) = self.set_setting("labs.auto_languages", &list.join(","))
-                {
-                    return Some(error.into());
-                }
-                let definition = crate::transcription::models::definition(selection.model);
-                if crate::transcription::readiness::readiness(&definition, &selection.language)
-                    .installed
-                {
-                    return start_model_use(runtime, selection, reply);
-                }
-                Some(reply_with(
-                    runtime
-                        .send(Request::ChooseModel {
-                            model: selection.model,
-                            language: selection.language,
-                        })
-                        .map_err(|error| ControlError::new("unavailable", error.to_string()))
-                        .map(|()| {
-                            ControlReply::done(format!(
-                                "Downloading {} ({}); Hex switches to it once it's ready. \
-                                 `hex status` shows progress, `hex model cancel` stops it",
-                                definition.name,
-                                definition.size_label()
-                            ))
-                        }),
-                ))
-            }
-            ControlCommand::ModelSwitch => {
-                use crate::transcription::other_model;
-                let settings = match load() {
-                    Ok(settings) => settings,
-                    Err(error) => return Some(error.into()),
-                };
-                let capture = match capture_snapshot(&runtime) {
-                    Ok(capture) => capture,
-                    Err(error) => return Some(error.into()),
-                };
-                if capture.recording.is_some() || capture.pending_jobs > 0 {
-                    return Some(ControlReply::error(
-                        "busy",
-                        "Hex is dictating; try again once it finishes",
-                    ));
-                }
-                let plan = match other_model::planned(&settings) {
-                    Ok(Some(plan)) => plan,
-                    Ok(None) => {
-                        return Some(ControlReply::unchanged(format!(
-                            "Already using {} · {}",
-                            crate::transcription::models::definition(settings.transcription.model)
-                                .name,
-                            crate::transcription::models::language_name(
-                                &settings.transcription.language
-                            )
-                        )));
-                    }
-                    Err(error) => return Some(switch_error_reply(error)),
-                };
-                if let Err(error) = other_model::installed(&plan) {
-                    return Some(switch_error_reply(error));
-                }
-                match runtime.send(Request::SwapModel) {
-                    Ok(()) => Some(ControlReply::done(format!(
-                        "Switching to {} · {}; Hex keeps the current model if it fails",
-                        crate::transcription::models::definition(plan.to.model).name,
-                        crate::transcription::models::language_name(&plan.to.language)
-                    ))),
-                    Err(error) => Some(ControlReply::error("unavailable", error.to_string())),
-                }
-            }
-            ControlCommand::ModelCancel => {
-                let preparing = runtime
-                    .published()
-                    .and_then(|published| published.preparation.model);
-                Some(match preparing {
-                    None => ControlReply::unchanged("No model is downloading or loading"),
-                    Some(model) => {
-                        let _ = runtime.send(Request::CancelModel);
-                        ControlReply::done(format!(
-                            "Stopped preparing {}",
-                            crate::transcription::models::definition(model).name
-                        ))
-                    }
-                })
             }
             ControlCommand::WindowShow { pane } => Some(reply_with(self.show_window(pane))),
             ControlCommand::WindowHide => Some(if window_visible() {
@@ -585,7 +454,6 @@ impl Pump {
     fn show_window(&mut self, pane: Option<Pane>) -> Result<ControlReply, ControlError> {
         let destination = match pane {
             None | Some(Pane::Settings) => Destination::Settings,
-            Some(Pane::Models) => Destination::Models,
             Some(Pane::Modes) => Destination::Modes,
             Some(Pane::History) => Destination::History,
             // While Meetings is off the pane shows its opt-in.
@@ -734,19 +602,6 @@ fn background(
     });
 }
 
-/// A refused `hex model switch`, with the code the CLI prints.
-fn switch_error_reply(error: crate::transcription::other_model::SwitchError) -> ControlReply {
-    let code = if matches!(
-        &error,
-        crate::transcription::other_model::SwitchError::NotInstalled(_)
-    ) {
-        "not-installed"
-    } else {
-        "unavailable"
-    };
-    ControlReply::error(code, error.message())
-}
-
 fn load() -> Result<AppSettings, ControlError> {
     AppSettings::load().map_err(|error| {
         ControlError::new("internal", format!("couldn't read settings: {error:#}"))
@@ -786,7 +641,7 @@ fn listener_ready(runtime: &RuntimeHandle) -> Result<(), ControlError> {
     }
     Err(ControlError::new(
         "not-ready",
-        "Hex is waiting for setup (permissions or the dictation model); run `hex status`",
+        "Hex is waiting for setup (permissions or the Soniox API key); run `hex status`",
     ))
 }
 
@@ -886,84 +741,6 @@ fn launch_at_login(enabled: Option<bool>) -> Result<ControlReply, ControlError> 
     )))
 }
 
-/// What `hex model use` asks the runtime: the installed-only path, which
-/// verifies the model on disk and never downloads or repairs it.
-fn use_request(selection: crate::transcription::models::TranscriptionSelection) -> Request {
-    Request::UseInstalledSelection(selection)
-}
-
-/// Admit on the main thread, even for an unchanged selection, before spawning
-/// the waiter. An idempotent manual choice still cancels automatic work.
-fn start_model_use(
-    runtime: RuntimeHandle,
-    selection: crate::transcription::models::TranscriptionSelection,
-    reply: &SyncSender<ControlResponse>,
-) -> Option<ControlReply> {
-    if let Err(error) = runtime.send(use_request(selection.clone())) {
-        return Some(ControlReply::error("unavailable", error.to_string()));
-    }
-    background(reply, move || wait_for_model(&runtime, selection));
-    None
-}
-
-/// Waits for an already-admitted installed-model choice without blocking AppKit.
-fn wait_for_model(
-    runtime: &RuntimeHandle,
-    selection: crate::transcription::models::TranscriptionSelection,
-) -> Result<ControlReply, ControlError> {
-    let name = crate::transcription::models::definition(selection.model)
-        .name
-        .to_string();
-    // What the runtime runs: the saved selection, or a lost import's fallback.
-    let matches = |settings: &AppSettings| {
-        super::runtime::same_model_and_language(&settings.transcription, &selection)
-            || super::runtime::same_model_and_language(
-                &crate::transcription::custom_models::runnable(&settings.transcription),
-                &selection,
-            )
-    };
-    let ready = || {
-        crate::transcription::models::validate(&selection)
-            .is_ok_and(|model| crate::transcription::models::is_ready(&model, &selection.language))
-    };
-    if ready() && load().is_ok_and(|settings| matches(&settings)) {
-        return Ok(ControlReply::unchanged(format!(
-            "{name} ({}) is already in use",
-            selection.language
-        )));
-    }
-    let started = Instant::now();
-    let mut seen_preparing = false;
-    while started.elapsed() < CONFIRM_WAIT {
-        thread::sleep(Duration::from_millis(100));
-        let Some(published) = runtime.published() else {
-            continue;
-        };
-        if let Some(error) = &published.preparation.error
-            && (seen_preparing || started.elapsed() > Duration::from_secs(1))
-        {
-            return Err(ControlError::new(
-                "failed",
-                format!("couldn't switch to {name}: {error}"),
-            ));
-        }
-        let preparing = published.preparation.model.is_some();
-        seen_preparing |= preparing;
-        if preparing {
-            continue;
-        }
-        if ready() && matches(&published.settings) {
-            return Ok(ControlReply::done(format!(
-                "Switched to {name} ({})",
-                selection.language
-            )));
-        }
-    }
-    Ok(ControlReply::done(format!(
-        "Loading {name}; `hex status` shows when it's ready"
-    )))
-}
-
 fn meeting_report(state: &MeetingMenuState) -> MeetingReport {
     control::meetings::report(state)
 }
@@ -1027,7 +804,7 @@ fn status(
     };
     let open = window.is_visible();
     let settings = &published.settings;
-    let setup = crate::desktop::onboarding::status(&settings.transcription);
+    let setup = crate::desktop::onboarding::status(settings);
     let remote_dictation = crate::app_settings::remote_transcription_enabled(settings);
     let readiness = crate::app_settings::remote_readiness(settings);
     let remote = crate::app_settings::remote_dictation_available(settings).then(|| {
@@ -1054,18 +831,7 @@ fn status(
         },
         capture,
         meeting,
-        model: ModelReport {
-            preparing: published
-                .preparation
-                .model
-                .map(|model| model.as_str().into()),
-            downloaded_bytes: published.preparation.downloaded_bytes,
-            error: published.preparation.error.clone(),
-            // The shared engine reports no device for Metal or Apple Speech.
-            backend: crate::transcription::engine::TranscriptionEngine::shared()
-                .and_then(|engine| engine.held_backend()),
-            ..ModelReport::saved(&settings.transcription)
-        },
+        model: ModelReport::saved(&settings.transcription),
         features: FeatureReport {
             meetings: crate::app_settings::meetings_enabled(),
             release_microphone_while_idle: settings.release_microphone_while_idle,
@@ -1093,58 +859,4 @@ fn status(
         capabilities: crate::rune_ui::capabilities(),
         remote,
     })))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
-    use std::sync::{Arc, mpsc};
-    use std::time::Duration;
-
-    use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
-    use crate::transcription::preparation::TranscriptionPreparation;
-
-    #[test]
-    fn model_use_prepares_the_exact_selection_installed_only() {
-        let (sender, prepared) = mpsc::channel();
-        let preparation = TranscriptionPreparation::with_prepare(Arc::new(
-            move |selection: &TranscriptionSelection,
-                  installed_only: bool,
-                  _: &AtomicBool,
-                  _: &AtomicU64,
-                  _: &AtomicU8| {
-                let _ = sender.send((selection.clone(), installed_only));
-                Ok(())
-            },
-        ));
-        let mut runtime = super::super::runtime::Runtime {
-            settings: Default::default(),
-            keyboard_switcher: crate::transcription::keyboard_model_switching::Switcher::new(
-                Default::default(),
-                None,
-            ),
-            app_switcher: crate::transcription::app_model_switching::Switcher::new(false, None),
-            automatic_preparation: None,
-            pending_swap: None,
-            hud: crate::dictation::indicator::channel().0,
-            preparation,
-            recognition_start: None,
-            listener_failure: Default::default(),
-            event_reader: crate::desktop::events::EventReader::open(""),
-            activity: Default::default(),
-            last_completed_at: None,
-            started_at: 0,
-            model_menu_cache: Default::default(),
-        };
-        let selection = TranscriptionSelection {
-            model: TranscriptionModelId::WhisperLargeV3Turbo,
-            language: "de".into(),
-        };
-        runtime.handle(super::use_request(selection.clone()));
-        // installed_only: verify what's on disk, never download or repair.
-        assert_eq!(
-            prepared.recv_timeout(Duration::from_secs(3)).unwrap(),
-            (selection, true)
-        );
-    }
 }

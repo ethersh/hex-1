@@ -23,10 +23,6 @@ use hound::WavReader;
 use serde::{Deserialize, Serialize};
 
 use crate::dictation::StreamingResampler;
-#[cfg(target_os = "macos")]
-use crate::transcription::Transcriber;
-#[cfg(not(target_os = "macos"))]
-use crate::transcription::local_transcriber::LocalTranscriber as Transcriber;
 use crate::transcription::models::TranscriptionSelection;
 use crate::transcription::transcript::{Transcript, TranscriptSegment};
 
@@ -118,29 +114,13 @@ fn transcribe_speech(
     })
 }
 
-/// Runs Silero VAD once on `samples`: skips chunks with no detected speech, and
-/// returns `[first_speech_ms, last_speech_ms]` when speech is present.
+/// Skips a chunk that holds nothing at all; Soniox's word times bound the
+/// speech in any other.
 fn speech_bounds(samples: &[f32]) -> ChunkSpeech {
-    use crate::transcription::speech_detector::{SpeechDetection, detect_speech};
-    match detect_speech(samples) {
-        SpeechDetection::Silent => {
-            tracing::debug!(
-                audio_ms = samples_ms(samples.len()),
-                "skipped meeting chunk without detected speech"
-            );
-            ChunkSpeech::Silent
-        }
-        SpeechDetection::Unavailable => ChunkSpeech::Audible(None),
-        SpeechDetection::Speech(range) => {
-            let duration_ms = samples_ms(samples.len());
-            let first_ms = samples_ms(range.start).min(duration_ms);
-            let last_ms = (range.end as u64 * 1_000)
-                .div_ceil(RATE as u64)
-                .clamp(first_ms.saturating_add(1), duration_ms.max(1));
-            ChunkSpeech::Audible(
-                (duration_ms > 0 && last_ms > first_ms).then_some((first_ms, last_ms)),
-            )
-        }
+    if crate::transcription::holds_no_speech(samples) {
+        ChunkSpeech::Silent
+    } else {
+        ChunkSpeech::Audible(None)
     }
 }
 
@@ -614,7 +594,7 @@ fn source_index(source: MeetingSource) -> usize {
 
 fn wait_for_dictation() {
     let started = Instant::now();
-    while crate::transcription::engine::dictation_busy()
+    while crate::transcription::dictation_busy()
         && !crate::desktop::process_exit::quitting()
         && started.elapsed() < DICTATION_WAIT
     {
@@ -622,17 +602,10 @@ fn wait_for_dictation() {
     }
 }
 
-/// Transcribes meeting chunks. In the app this borrows the dictation
-/// engine's loaded model between dictations, at utility QoS, so a meeting
-/// never loads a second copy. A process without an engine, such as the CLI,
-/// loads its own.
+/// Transcribes meeting chunks with Soniox, after any dictation that is
+/// recording or finishing.
 pub(super) struct ChunkModel {
     selection: TranscriptionSelection,
-    owned: Option<Transcriber>,
-    unavailable: bool,
-    /// Transcribe meetings again: the language this run uses instead of
-    /// dictation's, on the same model.
-    language: Option<String>,
 }
 
 enum Chunked {
@@ -645,20 +618,15 @@ enum Chunked {
 
 impl ChunkModel {
     pub(super) fn new(selection: TranscriptionSelection) -> Self {
-        Self {
-            selection,
-            owned: None,
-            unavailable: false,
-            language: None,
-        }
+        Self { selection }
     }
 
-    /// A model that runs in `language` rather than dictation's.
+    /// Transcribe meetings again: `language` rather than dictation's.
     pub(super) fn in_language(selection: TranscriptionSelection, language: String) -> Self {
-        Self {
-            language: Some(language),
-            ..Self::new(selection)
-        }
+        Self::new(TranscriptionSelection {
+            language,
+            ..selection
+        })
     }
 
     /// Fails with the chunk's own transcription error. A chunk without
@@ -684,97 +652,17 @@ impl ChunkModel {
         if crate::desktop::process_exit::quitting() {
             return Ok(Chunked::Unavailable(eyre!("Hex is quitting")));
         }
-        let engine = crate::transcription::engine::TranscriptionEngine::shared();
-        if let Some(engine) = &engine
-            && let Some(result) =
-                Self::transcribe_shared(engine, samples, speech_bounds, self.language.clone())
-        {
-            self.owned = None;
-            return result;
+        if crate::transcription::dictation_busy() {
+            return Ok(Chunked::Preempted);
         }
-        // In the app, follow dictation's current choice, such as Apple Speech.
-        let mut selection = if engine.is_some() {
-            crate::app_settings::transcription_selection().1
-        } else {
-            self.selection.clone()
-        };
-        if let Some(language) = &self.language {
-            selection.language.clone_from(language);
-        }
-        drop(engine);
-        if self
-            .owned
-            .as_ref()
-            .is_some_and(|model| !model.matches_selection(&selection))
-        {
-            self.owned = None;
-            self.unavailable = false;
-        }
-        if self.unavailable {
-            return Ok(Chunked::Unavailable(eyre!(
-                "meeting transcriber is unavailable"
-            )));
-        }
-        if crate::desktop::process_exit::quitting() {
-            return Ok(Chunked::Unavailable(eyre!("Hex is quitting")));
-        }
-        let model = match load_model(&mut self.owned, &selection) {
-            Ok(model) => model,
-            Err(error) => {
-                self.unavailable = true;
-                return Ok(Chunked::Unavailable(error));
-            }
-        };
-        model
-            .transcribe_segments(samples.to_vec())
-            .map(|transcript| {
-                Chunked::Done(SpokenTranscript {
-                    transcript,
-                    speech_bounds,
-                })
+        #[cfg(test)]
+        tests::REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::transcription::transcribe(&self.selection, samples, &|| false).map(|transcript| {
+            Chunked::Done(SpokenTranscript {
+                transcript,
+                speech_bounds,
             })
-    }
-
-    /// `None` when the engine has no GGUF model loaded.
-    fn transcribe_shared(
-        engine: &crate::transcription::engine::TranscriptionEngine,
-        samples: &[f32],
-        speech_bounds: Option<(u64, u64)>,
-        language: Option<String>,
-    ) -> Option<Result<Chunked>> {
-        let samples = samples.to_vec();
-        enum Shared {
-            Busy,
-            NoModel,
-            Ran(Result<Transcript>),
-        }
-        let ran = engine.background(move |model| {
-            // A capture that began after the meeting checked comes first.
-            if crate::transcription::engine::dictation_busy() {
-                return Shared::Busy;
-            }
-            match engine_model(model) {
-                Some(transcriber) => Shared::Ran(
-                    crate::transcription::background_priority::at_background_priority(|| {
-                        match &language {
-                            Some(language) => transcriber.transcribe_segments_in(samples, language),
-                            None => transcriber.transcribe_segments(samples),
-                        }
-                    }),
-                ),
-                None => Shared::NoModel,
-            }
-        });
-        match ran {
-            Ok(None | Some(Shared::Busy)) => Some(Ok(Chunked::Preempted)),
-            Ok(Some(Shared::Ran(result))) => Some(result.map(|transcript| {
-                Chunked::Done(SpokenTranscript {
-                    transcript,
-                    speech_bounds,
-                })
-            })),
-            Ok(Some(Shared::NoModel)) | Err(_) => None,
-        }
+        })
     }
 
     /// Transcribes `chunk`, waiting out dictation as often as it preempts,
@@ -806,22 +694,6 @@ impl ChunkModel {
     }
 }
 
-/// The engine's model when meetings can share it. Apple Speech runs outside
-/// this process, so a meeting keeps its own rather than queue dictation
-/// behind it.
-#[cfg(target_os = "macos")]
-fn engine_model(model: &mut crate::transcription::engine::Model) -> Option<&mut Transcriber> {
-    match model.active() {
-        Some(transcriber @ Transcriber::Gguf(_)) => Some(transcriber),
-        _ => None,
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn engine_model(model: &mut crate::transcription::engine::Model) -> Option<&mut Transcriber> {
-    Some(model)
-}
-
 /// What the rolling worker transcribes chunks with: [`ChunkModel`], or a
 /// fake in tests.
 trait ChunkTranscriber {
@@ -833,24 +705,6 @@ impl ChunkTranscriber for ChunkModel {
     fn transcribe_chunk(&mut self, chunk: &Chunk) -> Result<Chunked> {
         self.transcribe(&chunk.samples)
     }
-}
-
-fn load_model<'a>(
-    model: &'a mut Option<Transcriber>,
-    selection: &TranscriptionSelection,
-) -> Result<&'a mut Transcriber> {
-    if model.is_none() {
-        #[cfg(test)]
-        tests::MODEL_LOADS.fetch_add(1, Ordering::SeqCst);
-        #[cfg(target_os = "macos")]
-        let loaded = Transcriber::load_selection(selection)?;
-        #[cfg(not(target_os = "macos"))]
-        let loaded = Transcriber::load(selection)?;
-        *model = Some(loaded);
-    }
-    model
-        .as_mut()
-        .ok_or_else(|| eyre!("meeting transcriber is unavailable"))
 }
 
 struct RollingTrack {
@@ -1132,9 +986,6 @@ fn rolling_view(
 
 mod finalize;
 use finalize::FinalChunk;
-// Only the macOS-only replay tests drive the whole-clip path directly.
-#[cfg(all(test, target_os = "macos"))]
-pub(super) use finalize::transcribe;
 pub(super) use finalize::transcribe_again;
 pub(super) use finalize::transcribe_timed;
 #[cfg(test)]
@@ -1188,7 +1039,6 @@ pub(super) fn echo_report(
     ];
     let mut envelope = EchoEnvelope::default();
     let mut report = String::new();
-    let mut model = None;
     let selection = transcribe.then(|| crate::app_settings::transcription_selection().1);
     let mut old_entries = Vec::new();
     let mut new_entries = Vec::new();
@@ -1221,7 +1071,7 @@ pub(super) fn echo_report(
         if let Some(selection) = &selection {
             for chunk in chunks {
                 let spoken = transcribe_speech(&chunk.samples, || {
-                    load_model(&mut model, selection)?.transcribe_segments(chunk.samples.clone())
+                    crate::transcription::transcribe(selection, &chunk.samples, &|| false)
                 })?;
                 old_track.accept_bounded(
                     &chunk,
@@ -1321,121 +1171,6 @@ pub(super) fn export_markdown(
     }
     sync_directory(folder)?;
     Ok(path)
-}
-
-/// One transcribed chunk, cached by the opt-in meeting replay so echo
-/// suppression can be re-evaluated without the model.
-#[cfg(test)]
-#[derive(Deserialize, Serialize)]
-pub(super) struct ReplayChunk {
-    start: usize,
-    overlap: usize,
-    #[serde(default)]
-    tail: usize,
-    len: usize,
-    transcript: Transcript,
-    #[serde(default)]
-    speech_bounds: Option<(u64, u64)>,
-}
-
-/// Resamples a whole track to 16 kHz, as the rolling worker does.
-#[cfg(test)]
-pub(super) fn replay_resample(rate: u32, samples: &[f32]) -> Vec<f32> {
-    let mut resampler = StreamingResampler::new(rate).unwrap();
-    let mut resampled = samples
-        .chunks(rate as usize)
-        .flat_map(|block| resampler.push(block))
-        .collect::<Vec<_>>();
-    resampled.extend(resampler.finish());
-    resampled
-}
-
-#[cfg(test)]
-pub(super) fn replay_transcribe(
-    model: &mut Transcriber,
-    source: MeetingSource,
-    audio: &[f32],
-) -> Vec<ReplayChunk> {
-    let mut chunker = Chunker::new(source);
-    let mut chunks = audio
-        .chunks(RATE)
-        .flat_map(|block| chunker.push(block))
-        .collect::<Vec<_>>();
-    chunks.extend(chunker.finish());
-    chunks
-        .into_iter()
-        .map(|chunk| {
-            let spoken = transcribe_speech(&chunk.samples, || {
-                model.transcribe_segments(chunk.samples.clone())
-            })
-            .unwrap();
-            ReplayChunk {
-                start: chunk.start,
-                overlap: chunk.overlap,
-                tail: chunk.tail,
-                len: chunk.samples.len(),
-                transcript: spoken.transcript,
-                speech_bounds: spoken.speech_bounds,
-            }
-        })
-        .collect()
-}
-
-/// The track as rolling transcription had it once audio through
-/// `through_ms` was transcribed, on a timeline starting at zero.
-#[cfg(test)]
-pub(super) fn replay_track(
-    source: MeetingSource,
-    chunks: &[ReplayChunk],
-    through_ms: u64,
-) -> TrackTranscript {
-    let mut track = TrackTranscript::new(source, 0);
-    for cached in chunks {
-        if samples_ms(cached.start + cached.len) > through_ms {
-            break;
-        }
-        let chunk = Chunk {
-            start: cached.start,
-            overlap: cached.overlap,
-            tail: cached.tail,
-            samples: vec![0.0; cached.len],
-        };
-        track.accept_bounded(&chunk, cached.transcript.clone(), cached.speech_bounds);
-    }
-    track
-}
-
-#[cfg(test)]
-pub(super) fn replay_envelope(system: &[f32], microphone: &[f32]) -> EchoEnvelope {
-    let mut envelope = EchoEnvelope::default();
-    for (source, audio) in [
-        (MeetingSource::System, system),
-        (MeetingSource::Microphone, microphone),
-    ] {
-        for (index, block) in audio.chunks(RATE).enumerate() {
-            envelope.push(source, index as u64 * 1_000, block, RATE as u32);
-        }
-    }
-    envelope
-}
-
-/// What the pane shows from rolling transcription, the final transcript,
-/// and every entry before echo suppression.
-#[cfg(test)]
-pub(super) fn replay_views(
-    system: &TrackTranscript,
-    microphone: &TrackTranscript,
-    envelope: &EchoEnvelope,
-) -> (RollingView, Vec<TranscriptEntry>, Vec<TranscriptEntry>) {
-    let view = rolling_view([Some(system), Some(microphone)], true, 0, envelope);
-    let entries = system
-        .entries
-        .iter()
-        .chain(&microphone.entries)
-        .cloned()
-        .collect::<Vec<_>>();
-    let (kept, _) = join_entries(entries.clone(), 0, envelope);
-    (view, kept, entries)
 }
 
 #[cfg(test)]
@@ -1768,26 +1503,13 @@ mod tests {
     }
 
     #[test]
-    fn a_speechless_chunk_skips_the_shared_model() {
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
-        let mut model = ChunkModel::new(TranscriptionSelection::default());
-        let Chunked::Done(spoken) = model.transcribe(&[0.1; 16_000]).unwrap() else {
-            panic!("a speechless chunk must not reach the model");
-        };
-        assert!(spoken.transcript.text.is_empty() && spoken.transcript.segments.is_empty());
-        assert_eq!(spoken.speech_bounds, None);
-        assert!(model.owned.is_none());
-    }
-
-    #[test]
     fn speechless_chunks_skip_the_model_and_still_advance_coverage() {
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
         let mut track = TrackTranscript::new(MeetingSource::Microphone, 1_000);
         let chunk = Chunk {
             start: 0,
             overlap: 0,
             tail: 0,
-            samples: vec![0.1; 30 * RATE],
+            samples: vec![0.0; 30 * RATE],
         };
         let result = transcribe_speech(&chunk.samples, || {
             panic!("a chunk without speech must not reach the model")
@@ -1818,12 +1540,11 @@ mod tests {
         };
         let first_spoken = transcribe_speech(&first.samples, || Ok(spoken)).unwrap();
         track.accept_bounded(&first, first_spoken.transcript, first_spoken.speech_bounds);
-        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
         let second = Chunk {
             start: 28 * RATE,
             overlap: 2 * RATE,
             tail: 0,
-            samples: vec![0.1; 10 * RATE],
+            samples: vec![0.0; 10 * RATE],
         };
         let result = transcribe_speech(&second.samples, || {
             panic!("a chunk without speech must not reach the model")
@@ -2087,8 +1808,6 @@ mod tests {
 
     #[test]
     fn vad_speech_bounds_clamp_untimed_entries_to_spoken_audio() {
-        use crate::transcription::speech_detector::override_bounds_for_test;
-
         // Microphone chunk with 1.45 s leading silence and 1.2 s trailing
         // silence clamps `[start_ms, end_ms]` to actual speech so onset lag
         // and post-turn silence stay accurate.
@@ -2099,7 +1818,6 @@ mod tests {
             tail: 0,
             samples: vec![0.1; 8 * RATE],
         };
-        let _vad = override_bounds_for_test(Some((145 * RATE / 100)..(680 * RATE / 100)));
         let spoken = transcribe_speech(&chunk.samples, || {
             Ok(Transcript {
                 text: "Sounds good to me.".into(),
@@ -2112,7 +1830,7 @@ mod tests {
             })
         })
         .unwrap();
-        mic.accept_bounded(&chunk, spoken.transcript, spoken.speech_bounds);
+        mic.accept_bounded(&chunk, spoken.transcript, Some((1_450, 6_800)));
         mic.finish();
         assert_eq!(
             mic.entries,
@@ -2134,7 +1852,6 @@ mod tests {
             tail: 0,
             samples: vec![0.1; 7 * RATE],
         };
-        let _vad1 = override_bounds_for_test(Some((RATE / 2)..(58 * RATE / 10)));
         let s1 = transcribe_speech(&c1.samples, || {
             Ok(Transcript {
                 text: "First speaker finishes.".into(),
@@ -2147,7 +1864,7 @@ mod tests {
             })
         })
         .unwrap();
-        sys.accept_bounded(&c1, s1.transcript, s1.speech_bounds);
+        sys.accept_bounded(&c1, s1.transcript, Some((500, 5_800)));
 
         let c2 = Chunk {
             start: 7 * RATE,
@@ -2155,7 +1872,6 @@ mod tests {
             tail: 0,
             samples: vec![0.1; 6 * RATE],
         };
-        let _vad2 = override_bounds_for_test(Some((9 * RATE / 10)..(52 * RATE / 10)));
         let s2 = transcribe_speech(&c2.samples, || {
             Ok(Transcript {
                 text: "Second speaker replies.".into(),
@@ -2168,7 +1884,7 @@ mod tests {
             })
         })
         .unwrap();
-        sys.accept_bounded(&c2, s2.transcript, s2.speech_bounds);
+        sys.accept_bounded(&c2, s2.transcript, Some((900, 5_200)));
         sys.finish();
         assert_eq!(
             sys.entries,
@@ -2225,12 +1941,12 @@ mod tests {
         );
     }
 
-    pub(super) static MODEL_LOADS: std::sync::atomic::AtomicUsize =
+    pub(super) static REQUESTS: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
 
     const QUIT_CHILD: &str = "HEX_MEETING_QUIT_CHILD";
 
-    /// The child half of `quitting_mid_meeting_loads_no_model_and_finishes_in_time`.
+    /// The child half of `quitting_mid_meeting_sends_nothing_and_finishes_in_time`.
     #[test]
     fn quitting_mid_meeting_child() {
         let Some(mode) = std::env::var_os(QUIT_CHILD) else {
@@ -2245,7 +1961,7 @@ mod tests {
             LiveNames::default(),
         );
         let mut feed = rolling.feed().unwrap();
-        // Set before any audio arrives so no chunk can start a load first.
+        // Set before any audio arrives so no chunk is sent first.
         if mode == "quit" {
             crate::desktop::process_exit::begin_quitting_for_test();
         }
@@ -2260,8 +1976,8 @@ mod tests {
         drop(feed);
         rolling.finish().unwrap();
         println!(
-            "loads={} elapsed_ms={} error_file={}",
-            MODEL_LOADS.load(Ordering::SeqCst),
+            "requests={} elapsed_ms={} error_file={}",
+            REQUESTS.load(Ordering::SeqCst),
             quit.elapsed().as_millis(),
             directory.join(ERROR_FILE).exists(),
         );
@@ -2287,12 +2003,12 @@ mod tests {
     }
 
     #[test]
-    fn quitting_mid_meeting_loads_no_model_and_finishes_in_time() {
-        // Without quitting, the same audio with no engine tries to load one.
+    fn quitting_mid_meeting_sends_nothing_and_finishes_in_time() {
+        // Without quitting, the same audio is sent.
         let staying = quitting_mid_meeting_report("stay");
-        assert_ne!(staying["loads"], "0", "{staying:?}");
+        assert_ne!(staying["requests"], "0", "{staying:?}");
         let quitting = quitting_mid_meeting_report("quit");
-        assert_eq!(quitting["loads"], "0", "{quitting:?}");
+        assert_eq!(quitting["requests"], "0", "{quitting:?}");
         assert_eq!(quitting["error_file"], "false", "{quitting:?}");
         let elapsed_ms: u64 = quitting["elapsed_ms"].parse().unwrap();
         assert!(elapsed_ms < 2_000, "{quitting:?}");

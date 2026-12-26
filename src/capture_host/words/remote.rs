@@ -14,7 +14,7 @@ use scrawl_capture::render;
 use scrawl_capture::scale;
 use scrawl_capture::transcribe::AnnotationContext;
 
-use super::{HeardPiece, TranscribedPieces, heard_words_remote};
+use super::{HeardPiece, TranscribedPieces, heard_words};
 use crate::capture_host::SAMPLE_RATE;
 use crate::dictation::attachment::{SCREENSHOT_LONG_EDGE, encode_jpeg};
 use crate::transcription::pieces::{PIECE_SAMPLES, PieceError, Pieces};
@@ -246,7 +246,7 @@ fn transcribe_wav_inner(
         let start_ms = total_frames as u64 * 1_000 / u64::from(SAMPLE_RATE);
         let next_frames = total_frames + frames;
         let end_ms = next_frames as u64 * 1_000 / u64::from(SAMPLE_RATE);
-        let heard = heard_words_remote(piece, |samples| {
+        let heard = heard_words(piece, |samples| {
             let session = match session.as_mut() {
                 Some(session) => session,
                 None => session.insert(Session::new(context, cancel)?),
@@ -281,7 +281,7 @@ fn transcribe_audio_inner(
     let samples = if audio.sample_rate == SAMPLE_RATE {
         audio.samples.clone()
     } else {
-        crate::dictation::try_resample_for_parakeet(&audio.samples, audio.sample_rate)
+        crate::dictation::try_resample(&audio.samples, audio.sample_rate)
             .map_err(|error| eyre!(error))?
     };
     if samples.is_empty() {
@@ -300,7 +300,7 @@ fn transcribe_audio_inner(
         let next_frames = total_frames + frames;
         let end_ms = next_frames as u64 * 1_000 / u64::from(SAMPLE_RATE);
         let owned = piece.to_vec();
-        let heard = heard_words_remote(owned, |samples| {
+        let heard = heard_words(owned, |samples| {
             let session = match session.as_mut() {
                 Some(session) => session,
                 None => session.insert(Session::new(context, cancel)?),

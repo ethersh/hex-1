@@ -13,8 +13,7 @@ use crate::app_settings::{
     MeetingRetention, MeetingSummaries, RECORD_CAMERA_FRAME_CHOICES, RecordingAudioBehavior,
     RecordingCodec, RecordingQuality, RemoteTranscriptionBackend, SCREENSHOT_FRAME_RATES,
     SCREENSHOT_HISTORY_DAYS, SCREENSHOT_TIMER_SECONDS, ScreenshotCorner, ScreenshotDestination,
-    ScreenshotFormat, ScreenshotStackOrder, ScreenshotToolbar, TranscriptionDevice,
-    UNLOAD_IDLE_MINUTES, UpdateChannel,
+    ScreenshotFormat, ScreenshotStackOrder, ScreenshotToolbar, UpdateChannel,
 };
 use crate::console::RemoteModelApi;
 
@@ -160,7 +159,6 @@ fn every_choice_key_matches_its_enum_serde_names() {
                 .filter_map(|(code, _)| code.map(str::to_owned))
                 .collect(),
             "chinese_script" => serde_names(&ChineseScript::ALL),
-            "transcription_device" => serde_names(&TranscriptionDevice::ALL),
             "remote_transcription.backend" => serde_names(&RemoteTranscriptionBackend::ALL),
             "remote_transcription.console.api"
             | "remote_transcription.opencode.api"
@@ -200,7 +198,6 @@ fn every_number_choice_key_matches_its_backing_constant() {
             "screenshots.frame_rate" => SCREENSHOT_FRAME_RATES.to_vec(),
             "screenshots.timer_seconds" => SCREENSHOT_TIMER_SECONDS.to_vec(),
             "screenshots.history_days" => SCREENSHOT_HISTORY_DAYS.to_vec(),
-            "labs.unload_idle_minutes" => UNLOAD_IDLE_MINUTES.to_vec(),
             "labs.keep_microphone_open_seconds" => KEEP_MICROPHONE_OPEN_SECONDS.to_vec(),
             "meetings.calendar.lead_minutes" => CALENDAR_LEAD_MINUTES.map(u32::from).to_vec(),
             other => panic!(

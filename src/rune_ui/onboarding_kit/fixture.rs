@@ -1,8 +1,6 @@
-//! Stand-ins for what the running app reports: model bytes from
-//! `transcription_preparation`, the microphone's `Meter { average, peak }`,
+//! Stand-ins for what the running app reports: the scripted
+//! download, the microphone's `Meter { average, peak }`,
 //! and a recognizer's partial transcripts.
-
-use crate::transcription::models::{TranscriptionModelId, definition};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Language {
@@ -11,19 +9,15 @@ pub(crate) enum Language {
 }
 
 impl Language {
-    pub(crate) fn model(self) -> TranscriptionModelId {
+    pub(crate) fn bytes(self) -> u64 {
         match self {
-            Self::English => TranscriptionModelId::ParakeetUnifiedEnglish,
-            Self::Other => TranscriptionModelId::ParakeetV3,
+            Self::English => 731_000_000,
+            Self::Other => 670_000_000,
         }
     }
 
-    pub(crate) fn bytes(self) -> u64 {
-        definition(self.model()).download_bytes().unwrap_or(0)
-    }
-
     pub(crate) fn streams(self) -> bool {
-        definition(self.model()).streams
+        self == Self::English
     }
 }
 

@@ -14,9 +14,6 @@ impl Feature {
             Self::LiveText => {
                 "Show your words next to the small recording indicator (Dictation HUD) as you dictate, before the text is pasted"
             }
-            Self::FasterLiveText => {
-                "Show live words sooner, and paste the text from the same shorter lookahead, at a little more GPU work"
-            }
             Self::CompositorShortcuts => {
                 "On Wayland, shortcuts bind through the compositor's xx-hotkey-v1 protocol where it offers it (Hyprland 0.57 and newer), else the shortcuts portal"
             }
@@ -24,18 +21,12 @@ impl Feature {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
             }
             Self::TerminalPaste => "Paste with Ctrl+Shift+V, for apps that ignore Ctrl+V",
-            Self::KeyboardModelSwitching => {
-                "Changing the keyboard language switches to the speech model you picked for it"
-            }
             Self::MouseShortcuts => "Use a mouse button, such as a side button, as a shortcut",
             Self::CancelAnyMode => {
                 "Cancel discards a dictation in every trigger mode (cancel_hotkey), including a double-tap lock, not only in Toggle"
             }
             Self::PauseBrowser => "Also pause the browser while dictating, with Pause media",
             Self::ShareShortcut => "Let apps such as Discord see the dictation shortcut too",
-            Self::UnloadIdle => {
-                "Free the speech model's memory after a while unused (labs.unload_idle_minutes); the next dictation reloads it"
-            }
             Self::KeepMicrophoneOpen => {
                 "With Turn off the mic when not dictating on, keep the microphone open for a while after each dictation (labs.keep_microphone_open_seconds), so the next one starts at once"
             }
@@ -70,9 +61,6 @@ impl Feature {
             Self::PromptRewrite => {
                 "Turn dictations in chosen modes into a short prompt for coding agents on this Mac with Apple Intelligence: the goal first, then constraints, done when, and open questions as lists; short dictations and failed rewrites paste as heard (macOS)"
             }
-            Self::ModelSwitchShortcut => {
-                "One shortcut that swaps dictation to another model and language (model_switch_other), and back"
-            }
             Self::SecondDictationShortcut => {
                 "Another shortcut that dictates like the main one (second_dictation_hotkey), such as a key on an external keyboard"
             }
@@ -86,9 +74,6 @@ impl Feature {
             Self::SpokenSymbols => {
                 "Turn spoken \"comma\", \"colon\", \"hashtag\", \"underscore\", and similar words into symbols joined to their words"
             }
-            Self::PickerSortFilter => {
-                "Sort the speech model list by size or name and show only models for your language"
-            }
             Self::SidedChords => {
                 "Tell left and right Option, Command, Shift, and Control apart, so Right Command + Right Option doesn't trigger from the left keys"
             }
@@ -97,12 +82,6 @@ impl Feature {
             }
             Self::DoubleTapModifiers => {
                 "Double-tap mode also accepts a shortcut made only of Option, Command, Shift, Control, or Globe, with no letter or number key: tap it twice to dictate"
-            }
-            Self::BenchmarkDetails => {
-                "Show each speech model's error rate, language, and how it was tested, in the speech model list"
-            }
-            Self::ParakeetUltra => {
-                "Offer Parakeet Ultra, a tuned Parakeet v3 from Moondream, in the speech model list"
             }
             Self::StandaloneSpecialKeys if cfg!(target_os = "windows") => {
                 "Use Insert, Home, End, Page Up, or Page Down as a shortcut by itself"
@@ -119,20 +98,8 @@ impl Feature {
             Self::RecentDictations => {
                 "Copy one of your last five dictations from the menu bar, under Paste Last Dictation"
             }
-            Self::SkipPauses => {
-                "Shorten long pauses before the recording is turned into text, so slow computers paste sooner"
-            }
             Self::OutputFixes => {
                 "Offer Vocabulary and Fix this beside Output's Try result, to correct a wrong result"
-            }
-            Self::ModelInPlace => {
-                "Add a speech model file and use it where it is, without copying it, so several accounts can share one file"
-            }
-            Self::KQuantModels => {
-                "Add your own speech model files saved in smaller formats (Q6_K, Q5_K, or Q4_K). They take less space, but Hex hasn't checked them, so accuracy may vary."
-            }
-            Self::PickerDownloaded => {
-                "Show only downloaded speech models in the list, with the space they take"
             }
             Self::SectionKeyAlone => {
                 "Use the key left of 1 on ISO keyboards, § or a dead key such as ^, alone as a shortcut. Hex takes it from every app while it's bound."
@@ -141,7 +108,7 @@ impl Feature {
                 "Use the mic key in F5's spot on a Mac laptop keyboard as a shortcut; once set, Hex takes the key from other apps. If macOS's own Dictation still opens, change macOS's dictation shortcut in System Settings › Keyboard › Dictation."
             }
             Self::KeepRecordings => {
-                "Keep the audio of your dictations in History, so you can turn them into text again with another speech model"
+                "Keep the audio of your dictations in History, so you can turn them into text again"
             }
             Self::Appearance => "Use light or dark for the main window instead of the system's",
             Self::HideMenuBarIcon => {
@@ -241,7 +208,7 @@ impl Feature {
                 "Import terms from a CSV file into the vocabulary sheet, merging them into the list, and export the list as a CSV file"
             }
             Self::VocabularyMenu => {
-                "Add a Vocabulary submenu to the menu bar, right under Speech Model: add a term or open the Vocabulary sheet, with the last five saved terms listed (macOS)"
+                "Add a Vocabulary submenu to the menu bar, add a term or open the Vocabulary sheet, with the last five saved terms listed (macOS)"
             }
             Self::AnnotateAgentTools => {
                 "Adds hex annotate zoom, inspect, frames, and skill so coding agents can read a capture closely"
@@ -366,9 +333,6 @@ impl Feature {
             Self::HistoryActions => {
                 "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes, without changing what History stored"
             }
-            Self::VocabularySpellings => {
-                "After a whole-clip run of a model that takes no vocabulary (Cohere Transcribe 2 and 2 Nano, GigaAM, SenseVoice, Granite CTC, or Apple Speech on a Mac), replace each Misheard as spelling in your Vocabulary with its term, matching whole words and ignoring case, as Whisper and Qwen3-ASR runs already do. These models take no prompt or term list, so a name without a Misheard as spelling still comes out as the model hears it, live text is left as heard, and Vocabulary boost Off turns the replacement off. Off, these models ignore the vocabulary as before"
-            }
             Self::SoundAlikeVocabulary => {
                 "After a whole-clip run of any model, write a Vocabulary term where the transcript spelled it another way: a name the model capitalized mid-sentence that is spelled the same once accents and interchangeable spellings are evened out (Zofie as Žofie, Stacy as Stacey), or in English sounds the same and is at most two letters away (Jeff as Geoff), and a compound such as OpenCode, TypeGPU or kubectl split into two or three words (hive mind as HiveMind, cube cuttle as kubectl). Words in URLs, paths and identifiers, words another term spells, and words two terms fit equally are left as heard. Text can't hear the audio, so a lowercase ordinary word is never changed. Vocabulary boost Off turns it off, and live text is left as heard"
             }
@@ -382,7 +346,7 @@ impl Feature {
                 "Tell remote speakers apart by voice in any recorded call or imported audio as Speaker 1, Speaker 2, and so on, using local voice clustering on this device. Voices are matched strictly in memory within one meeting and discarded when done; no voiceprints are saved or reused. Named call-app speakers still take priority when available. Off, unattributed remote turns stay Them"
             }
             Self::OnlyMyLanguages => {
-                "With Language on Auto, choose the languages you speak under General › Language, and dictations come out only in those. Whisper, Qwen3-ASR and Cohere Transcribe 2 guess among your languages alone and say which one they heard; a clip too short or unclear to tell keeps the language the model last heard. Parakeet v3, Nemotron 3.5, Granite and the other models that don't say which language they heard block alphabets none of your languages use instead, such as Cyrillic or Chinese characters when you speak English and Spanish; Latin letters, digits and punctuation are never blocked. The list is shared by every model, and each uses the languages it knows. Only dictation is limited: meetings, Annotate and transcribed files keep plain Auto. Also hex model use <model> --language en,es. Off, or with none of your languages on the model, Auto guesses among every language the model knows, as before"
+                "With Language on Auto, choose the languages you speak under General › Language, and dictations come out only in those. Soniox is told to listen for those languages alone. Only dictation is limited: meetings, Annotate and transcribed files keep plain Auto. Off, Auto guesses among every language Soniox knows"
             }
             Self::NewSettingsWindow => {
                 "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off. The sidebar gets a Search field whose results replace its items until it's cleared (Command-F or Ctrl+F focuses it, Command-K or Ctrl+K still opens the search pop-up), taller items with a glyph on a shaded tile, Labs last, and a quieter footer with a compact Restart to update button"
@@ -397,15 +361,12 @@ impl Feature {
             Self::WindowsProxySignIn => {
                 "When an HTTP proxy answers a model download, update check, or transformation fetch with 407 and offers Negotiate or NTLM, Hex signs in to that proxy as the signed-in Windows user (Kerberos or NTLM, as Windows chooses) and retries the CONNECT, like a browser or PowerShell's -ProxyUseDefaultCredentials. Only the proxy receives the sign-in, never the destination; nothing is stored or logged, and certificate checks are unchanged. A proxy URL with its own user name, an HTTPS proxy, and a proxy that doesn't ask are handled as before (Windows)"
             }
-            Self::LocalOcr => {
-                "Read text from the focused window screenshot with local OCR and add it as dictation context. On Linux this works on X11, Sway 1.12+ or compatible wlroots, and KDE; GNOME, Hyprland, Niri, and unknown desktops are unsupported. On macOS, this requires Screen Recording permission"
-            }
             Self::KeyboardShortcuts => "List available shortcuts. Requires New settings window.",
             Self::RefinedNavigation => {
                 "Underline rail in Labs, drill-in Settings, and anchored split dividers (developer builds)"
             }
             Self::RemoteDictation => {
-                "Add a remote speech backend option in General: OpenCode Console, a Custom API, local OpenCode, or a remote OpenCode server (every OS). Choose separately under remote_transcription.use_for whether Dictation and Annotate use it; Meetings, live streams, and file transcription stay local. Turning the lab off returns Dictation and Annotate to local speech without erasing your saved backend choice or sign-in; turning it back on restores it"
+                "Add a remote speech backend option in General: OpenCode Console, a Custom API, local OpenCode, or a remote OpenCode server (every OS). Choose separately under remote_transcription.use_for whether Dictation and Annotate use it; Meetings and file transcription always use Soniox. Turning the lab off returns Dictation and Annotate to Soniox without erasing your saved backend choice or sign-in; turning it back on restores it"
             }
         }
     }

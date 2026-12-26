@@ -64,20 +64,6 @@ impl TrackTranscription {
     }
 }
 
-/// Produces the final transcript, using complete rolling tracks and
-/// streaming any remaining track from its WAV. Returns the joined entries and
-/// the number of echo utterances removed.
-#[cfg(test)]
-pub(in crate::meeting) fn transcribe(
-    directory: &Path,
-    manifest: &MeetingManifest,
-    selection: &TranscriptionSelection,
-    rolling: Option<RollingOutcome>,
-) -> Result<(Vec<TranscriptEntry>, u64)> {
-    let final_transcript = transcribe_timed(directory, manifest, selection, rolling)?;
-    Ok((final_transcript.entries, final_transcript.echo_suppressed))
-}
-
 pub(in crate::meeting) fn transcribe_timed(
     directory: &Path,
     manifest: &MeetingManifest,

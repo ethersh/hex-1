@@ -419,9 +419,8 @@ mod core_ml {
             super::score_before(warm, words, Some(deadline), run)
         }
 
-        /// Labs › Free memory when idle's time, while that lab is on.
         fn idle(&self) -> Option<std::time::Duration> {
-            crate::labs::unload_idle()
+            None
         }
     }
 }

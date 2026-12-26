@@ -40,8 +40,8 @@ mod os;
 #[path = "meeting/windows.rs"]
 mod os;
 pub(crate) mod window_title;
-/// Each OS's Trash, for capture retention, the Annotate list, and a deleted
-/// model too: Linux and Windows have no `trash` command to fall back on.
+/// Each OS's Trash, for capture retention, and the Annotate list: Linux and Windows have no `trash` command to fall back on.
+#[cfg_attr(target_os = "macos", allow(unused_imports))]
 pub(crate) use os::move_to_trash;
 #[cfg(target_os = "macos")]
 pub(crate) use os::{
@@ -488,13 +488,8 @@ pub fn record(
         return Err(eyre!("Hex is quitting"));
     }
     let (_, transcription_selection) = crate::app_settings::transcription_selection();
-    let transcription_model = crate::transcription::models::validate(&transcription_selection)?;
-    if !crate::transcription::models::is_installed(
-        &transcription_model,
-        &transcription_selection.language,
-    ) {
-        return Err(eyre!("{} is not installed", transcription_model.name));
-    }
+    crate::transcription::models::validate(&transcription_selection)?;
+    crate::transcription::require_key()?;
     os::ensure_system_audio()?;
     let created_at_ms = now_ms();
     let id = format!("{created_at_ms}-{}", std::process::id());
@@ -1278,10 +1273,8 @@ fn rename_meeting_with(
 #[cfg(debug_assertions)]
 pub fn transcribe_meeting(id: &str) -> Result<MeetingManifest> {
     let (_, selection) = crate::app_settings::transcription_selection();
-    let model = crate::transcription::models::validate(&selection)?;
-    if !crate::transcription::models::is_installed(&model, &selection.language) {
-        return Err(eyre!("{} is not installed", model.name));
-    }
+    crate::transcription::models::validate(&selection)?;
+    crate::transcription::require_key()?;
     let directory = root()?.join(id);
     if meeting_is_active(&directory) != Some(false) {
         return Err(eyre!("Stop the recording before transcribing it"));
@@ -1430,9 +1423,3 @@ fn set_owner_only(_path: &Path, _directory: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(all(test, target_os = "macos"))]
-mod echo_replay_tests;
-
-#[cfg(all(test, target_os = "macos"))]
-mod live_replay_tests;

@@ -101,24 +101,6 @@ impl LaunchNote {
 }
 
 impl AppSettings {
-    /// The saved Speech engine (`transcription_device`), read without
-    /// loading, normalizing, or writing anything else, for a command that
-    /// never loads settings (`hex model import`). Auto when unreadable.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    pub fn saved_transcription_device() -> super::TranscriptionDevice {
-        #[derive(Deserialize)]
-        struct File {
-            #[serde(default)]
-            transcription_device: super::TranscriptionDevice,
-        }
-        path()
-            .ok()
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|data| serde_json::from_slice::<File>(&data).ok())
-            .map(|file| file.transcription_device)
-            .unwrap_or_default()
-    }
-
     /// Launch stays available even when the data folder itself cannot be
     /// resolved. Invalid settings are recovered by `load_from` in place.
     pub(crate) fn load_for_launch() -> LaunchLoad {
@@ -220,8 +202,6 @@ impl AppSettings {
         super::chinese::apply_chinese_output(settings.chinese_script, settings.cjk_spacing);
         super::dictation_defaults::apply_dictation_defaults(&settings);
         crate::dictation::vocabulary::apply(&settings.vocabulary, settings.vocabulary_boost);
-        #[cfg(not(target_os = "macos"))]
-        crate::transcription::local_transcriber::set_device(settings.transcription_device);
         Some(settings)
     }
 
@@ -283,31 +263,11 @@ impl AppSettings {
         settings.repair_translate_hotkey();
         settings.migrate_legacy_replacements();
         settings.normalize_mode_application_names();
-        settings.migrate_disabled_transcription_model();
         for hints in &hints {
             crate::dictation::vocabulary::fold_hints(&mut settings.vocabulary, hints);
         }
         settings.apply_one_time_migrations();
-        settings.normalize_transcription_recents();
-        settings
-            .keyboard_model_switching
-            .mappings
-            .retain(|_, choice| choice.validate().is_ok());
-        // A mode's speech choice that no longer validates is forgotten; the
-        // mode itself and its applications stay.
-        for mode in std::iter::once(&mut settings.dictation_processing.default_mode)
-            .chain(settings.dictation_processing.modes.iter_mut())
-        {
-            if mode
-                .speech
-                .as_ref()
-                .is_some_and(|choice| choice.validate().is_err())
-            {
-                mode.speech = None;
-            }
-        }
-        // A saved import that can't run stays saved (`validate_saved`).
-        if let Err(error) = crate::transcription::models::validate_saved(&settings.transcription) {
+        if let Err(error) = crate::transcription::models::validate(&settings.transcription) {
             warn("transcription", &error.to_string());
             settings.transcription = Self::default().transcription;
             repaired = true;
@@ -442,7 +402,7 @@ impl AppSettings {
             // These are understood migration inputs or retired keys, not
             // unknown settings.
             for (parent, keys) in [
-                ("", &["text_replacements"][..]),
+                ("", &["text_replacements", "transcription_recents"][..]),
                 ("/transcription", &["recognition_hints"][..]),
                 (
                     "/meetings",
@@ -780,7 +740,7 @@ fn needs_backup(data: &[u8]) -> bool {
         return true;
     };
     settings.validate_recording_duck_volume().is_err()
-        || crate::transcription::models::validate_saved(&settings.transcription).is_err()
+        || crate::transcription::models::validate(&settings.transcription).is_err()
 }
 
 #[cfg(hex_capture)]

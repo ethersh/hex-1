@@ -64,17 +64,13 @@ pub(in crate::rune_ui) fn fixture(shortcuts: DesktopShortcuts) -> Ui {
             modifiers: HotkeyModifiers::default(),
             key: Some(HotkeyKey::named("f12")),
         },
-        transcription: crate::transcription::models::TranscriptionSelection {
-            model: TranscriptionModelId::ParakeetUnifiedEnglish,
-            language: "en".into(),
-        },
         paste_with_shift: true,
         ..AppSettings::default()
     };
     let mut ui = Ui::with(settings, Service::Fixture(Vec::new()));
     ui.platform.wayland = true;
     ui.models = models::Models::fixture();
-    ui.picker.installed = Some(vec![TranscriptionModelId::ParakeetUnifiedEnglish]);
+    ui.picker.api_key.saved = Some(true);
     ui.view = Some(ServiceView {
         listener: DesktopListenerSnapshot {
             running: true,
@@ -87,14 +83,6 @@ pub(in crate::rune_ui) fn fixture(shortcuts: DesktopShortcuts) -> Ui {
             shortcuts_configurable: false,
         },
         operation_error: None,
-        transcription: DesktopTranscriptionSnapshot {
-            downloaded_bytes: 0,
-            error: None,
-            preparation_stage: None,
-            selection: ui.settings.transcription.clone(),
-            preparing: None,
-            backend: None,
-        },
         update_status: DesktopUpdateStatus::Current,
         update_notes: None,
         update_blocked: None,

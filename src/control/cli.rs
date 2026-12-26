@@ -11,10 +11,9 @@ pub(crate) mod annotate_read;
 mod completions;
 mod embedded;
 mod human;
+mod key;
 mod launch;
-mod local_models;
 mod meeting_import;
-mod prepare;
 mod progress;
 mod transcribe;
 
@@ -108,7 +107,7 @@ pub enum ControlCli {
         #[command(flatten)]
         output: Output,
     },
-    /// Transcribe an audio or video file with the selected model and print
+    /// Transcribe an audio or video file with Soniox and print
     /// the text.
     ///
     /// Reads WAV, M4A/MP4/MOV (AAC, ALAC), CAF, AIFF, MP3, FLAC, Ogg and
@@ -117,9 +116,6 @@ pub enum ControlCli {
     Transcribe {
         /// The recording to transcribe.
         file: std::path::PathBuf,
-        /// A model id from `hex model list` (default: the selected model).
-        #[arg(long)]
-        model: Option<String>,
         /// A language the model supports (default: the saved language).
         #[arg(long)]
         language: Option<String>,
@@ -140,11 +136,10 @@ pub enum ControlCli {
         #[command(subcommand)]
         command: SettingsCommand,
     },
-    /// List, switch, install, and import transcription models.
-    #[command(visible_alias = "models")]
-    Model {
+    /// Save, check, or remove the Soniox API key in the Keychain.
+    Key {
         #[command(subcommand)]
-        command: ModelCommand,
+        command: key::KeyCommand,
     },
     /// Open the Hex window at a pane, or close it.
     Window {
@@ -272,8 +267,7 @@ pub enum SettingsCommand {
     /// all or none; other settings keep their values.
     ///
     /// Values are JSON (`true`, `0.4`, `"option+space"`, `null` for none);
-    /// `transcription.model` and `transcription.language` select a model
-    /// without downloading it. With Hex stopped, writes settings.json
+    /// with Hex stopped, writes settings.json
     /// directly.
     Apply {
         /// A JSON file, or `-` for standard input.
@@ -281,86 +275,6 @@ pub enum SettingsCommand {
         #[command(flatten)]
         output: Output,
     },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum ModelCommand {
-    /// Every model with its languages, size, and whether it's installed.
-    List {
-        #[command(flatten)]
-        output: Output,
-    },
-    /// Switch to an installed model. Never downloads.
-    Use {
-        /// A model id from `hex model list`.
-        model: String,
-        /// A language the model supports (default: its best match for the
-        /// current language), or a comma list such as en,es: Auto, picking
-        /// only among those (Labs › Only my languages).
-        #[arg(long)]
-        language: Option<String>,
-        #[command(flatten)]
-        output: Output,
-    },
-    /// Download a model, then switch to it. Without a model, the selected
-    /// one. On Linux and Windows it downloads here when Hex isn't running.
-    Install {
-        model: Option<String>,
-        #[arg(long)]
-        language: Option<String>,
-        #[command(flatten)]
-        output: Output,
-    },
-    /// Swap the dictation model with the other one Labs › Model switch
-    /// shortcut saved, and back. Never downloads.
-    Switch {
-        #[command(flatten)]
-        output: Output,
-    },
-    /// Stop a download or load in progress.
-    Cancel {
-        #[command(flatten)]
-        output: Output,
-    },
-    /// Whether a model (the selected one unless given) is installed and
-    /// checksum-verified. Runs here; Linux and Windows.
-    Status {
-        model: Option<String>,
-        #[arg(long)]
-        language: Option<String>,
-    },
-    /// The transcribe.cpp compute devices Hex can use. Linux and Windows.
-    Devices,
-    /// Load and prewarm an installed model here. Linux and Windows.
-    Check {
-        model: Option<String>,
-        #[arg(long)]
-        language: Option<String>,
-    },
-    /// Transcribe a WAV file with an installed model here. Linux and Windows.
-    Transcribe {
-        wav: std::path::PathBuf,
-        #[arg(long)]
-        model: Option<String>,
-        #[arg(long)]
-        language: Option<String>,
-    },
-    /// Copy a GGUF speech model into Hex after checking its header,
-    /// and print its id. The original is left as it is.
-    Import {
-        path: std::path::PathBuf,
-        /// The name the picker shows (default: the file's general.name).
-        #[arg(long)]
-        name: Option<String>,
-    },
-    /// Rename an imported or found model.
-    Rename { model: String, name: String },
-    /// Check Hex's copy of an import (or a found file) again; a copy whose contents
-    /// still match is ready again.
-    Repair { model: String },
-    /// Delete a downloaded model or Hex's copy of an import, or forget a found
-    /// file (it stays); never the selected model.
-    Remove { model: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -489,36 +403,14 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
         ControlCli::TypedText { output } => send(ControlCommand::TypedText, output),
         ControlCli::Transcribe {
             file,
-            model,
             language,
             output,
-        } => transcribe::run(file, model, language, output),
+        } => transcribe::run(file, language, output),
         ControlCli::Screenshot { pick, output } => {
             send(ControlCommand::Screenshot { pick }, output)
         }
         ControlCli::Settings { command } => settings(command),
-        ControlCli::Model { command } => match command {
-            ModelCommand::List { output } => send(ControlCommand::ModelList, output),
-            ModelCommand::Use {
-                model,
-                language,
-                output,
-            } => send(ControlCommand::ModelUse { model, language }, output),
-            ModelCommand::Install {
-                model,
-                language,
-                output,
-            } => install_model(model, language, output),
-            ModelCommand::Switch { output } => send(ControlCommand::ModelSwitch, output),
-            ModelCommand::Cancel { output } => send(ControlCommand::ModelCancel, output),
-            ModelCommand::Import { path, name } => {
-                report(local_models::import(&path, name.as_deref()))
-            }
-            ModelCommand::Rename { model, name } => report(local_models::rename(&model, &name)),
-            ModelCommand::Repair { model } => report(local_models::repair(&model)),
-            ModelCommand::Remove { model } => report(local_models::remove(&model)),
-            command => offline_model(command),
-        },
+        ControlCli::Key { command } => key::run(command),
         ControlCli::Window { command } => match command {
             WindowCommand::Show { pane, output } => {
                 send(ControlCommand::WindowShow { pane }, output)
@@ -576,209 +468,6 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
         ControlCli::Experiments { .. } => report(crate::labs::run_retired_experiments()),
         ControlCli::Annotate { command } => capture(command),
     }
-}
-
-/// `hex model install`: the running Hex downloads in the background;
-/// without one, Linux and Windows download here and macOS through an
-/// embedded service it starts, then the model is selected.
-fn install_model(model: Option<String>, language: Option<String>, output: Output) -> u8 {
-    let model = match model {
-        Some(model) => model,
-        None => match crate::app_settings::AppSettings::read() {
-            Ok(settings) => settings.transcription.model.as_str().to_owned(),
-            Err(error) => return fail(&format!("couldn't read settings: {error:#}")),
-        },
-    };
-    if !running() {
-        let selection = match selection(Some(model), language) {
-            Ok(selection) => selection,
-            Err(error) => return fail(&format!("{error:#}")),
-        };
-        #[cfg(not(target_os = "macos"))]
-        if let Err(error) = crate::transcription::local_transcriber::install(
-            &selection,
-            &std::sync::atomic::AtomicBool::new(false),
-        ) {
-            return fail(&format!("{error:#}"));
-        }
-        // macOS runs models only in a Hex process, so an embedded service
-        // downloads it, as `hex transcribe` does with Hex stopped.
-        #[cfg(target_os = "macos")]
-        {
-            embedded::exit_on_interrupt();
-            let prepared = embedded::endpoint()
-                .map_err(|message| ControlReply::error("unavailable", message))
-                .and_then(|endpoint| prepare::prepare(&endpoint, &selection));
-            embedded::done();
-            if let Err(reply) = prepared {
-                return print(reply, output);
-            }
-        }
-        return select_installed(&selection, output);
-    }
-    send(ControlCommand::ModelInstall { model, language }, output)
-}
-
-/// `model install` with no Hex running: make the switch the app would have
-/// made. A Hex that started while the model downloaded takes the choice;
-/// otherwise it is saved under the service lock `settings apply` uses, so a
-/// starting Hex is never written behind. An unchanged selection needs neither.
-fn select_installed(
-    selection: &crate::transcription::models::TranscriptionSelection,
-    output: Output,
-) -> u8 {
-    if crate::app_settings::AppSettings::read()
-        .is_ok_and(|settings| settings.transcription == *selection)
-    {
-        let name = crate::transcription::models::definition(selection.model)
-            .name
-            .to_string();
-        println!("{name} ({}) is already selected", selection.language);
-        return 0;
-    }
-    let handoff = hand_off(
-        || select_in_running_hex(selection, output),
-        || match save_selection(selection) {
-            Ok(message) => {
-                println!("{message}");
-                0
-            }
-            Err(error) => fail(&format!(
-                "the model is installed, but selecting it failed: {error:#}"
-            )),
-        },
-    );
-    match handoff {
-        Handoff::Done(code) => code,
-        #[cfg(target_os = "linux")]
-        Handoff::OlderHex => fail(&format!(
-            "the model is installed, but an older Hex is still running; \
-             run `hex restart`, then `hex model use {}`",
-            selection.model.as_str()
-        )),
-        Handoff::Deadline => fail(&format!(
-            "the model is installed, but Hex is starting and holds its settings; \
-             run `hex model use {}` once it answers",
-            selection.model.as_str()
-        )),
-    }
-}
-
-/// Hands a downloaded model to a Hex that started while it downloaded.
-fn select_in_running_hex(
-    selection: &crate::transcription::models::TranscriptionSelection,
-    output: Output,
-) -> u8 {
-    send(
-        ControlCommand::ModelUse {
-            model: selection.model.as_str().to_owned(),
-            language: Some(selection.language.clone()),
-        },
-        output,
-    )
-}
-
-/// Records a downloaded model as the selected one, as the app's own switch
-/// does. An unchanged selection is left alone.
-fn save_selection(
-    selection: &crate::transcription::models::TranscriptionSelection,
-) -> color_eyre::Result<String> {
-    let name = crate::transcription::models::definition(selection.model)
-        .name
-        .to_string();
-    let mut settings = crate::app_settings::AppSettings::load()?;
-    if settings.transcription == *selection {
-        return Ok(format!(
-            "{name} ({}) is already selected",
-            selection.language
-        ));
-    }
-    settings.save_transcription(selection.clone())?;
-    Ok(format!("Switched to {name} ({})", selection.language))
-}
-
-/// The selection a local model command names: `model` with its remembered
-/// language unless `language` is given, or the selected model.
-fn selection(
-    model: Option<String>,
-    language: Option<String>,
-) -> color_eyre::Result<crate::transcription::models::TranscriptionSelection> {
-    let settings = crate::app_settings::AppSettings::read().unwrap_or_default();
-    let model = model.unwrap_or_else(|| settings.transcription.model.as_str().to_owned());
-    super::model_selection(&settings, &model, language.as_deref())
-        .map_err(|error| color_eyre::eyre::eyre!(error.message))
-}
-
-/// `hex model status|devices|check|transcribe`, run in this process.
-#[cfg(not(target_os = "macos"))]
-fn offline_model(command: ModelCommand) -> u8 {
-    use crate::transcription::models::{definition, model_path};
-    use crate::transcription::readiness::readiness;
-    report((|| match command {
-        ModelCommand::Status { model, language } => {
-            // Found catalog files count as installed, as `hex model list` says.
-            let _ = crate::transcription::found_models::scan();
-            let selection = selection(model, language)?;
-            let model = definition(selection.model);
-            let status = readiness(&model, &selection.language);
-            println!(
-                "{}\t{}\t{}\t{}",
-                if status.installed {
-                    "installed"
-                } else {
-                    "missing"
-                },
-                if status.ready {
-                    "verified"
-                } else {
-                    "unverified"
-                },
-                model.name,
-                model_path(&model)?.display()
-            );
-            Ok(())
-        }
-        ModelCommand::Devices => {
-            for device in crate::transcription::local_transcriber::devices()? {
-                println!("{device}");
-            }
-            Ok(())
-        }
-        ModelCommand::Check { model, language } => {
-            let transcriber = crate::transcription::local_transcriber::LocalTranscriber::load(
-                &selection(model, language)?,
-            )?;
-            println!("ready\t{}", transcriber.device_label());
-            Ok(())
-        }
-        ModelCommand::Transcribe {
-            wav,
-            model,
-            language,
-        } => {
-            println!(
-                "{}",
-                crate::transcription::local_transcriber::transcribe_wav_with_selection(
-                    &wav,
-                    &selection(model, language)?
-                )?
-            );
-            Ok(())
-        }
-        _ => unreachable!("Hex carries out the other model commands"),
-    })())
-}
-
-/// macOS runs models only inside the app.
-#[cfg(target_os = "macos")]
-fn offline_model(_: ModelCommand) -> u8 {
-    print(
-        ControlReply::error(
-            "unsupported",
-            "this `hex model` command is for Linux and Windows; use `hex model list`",
-        ),
-        Output::default(),
-    )
 }
 
 /// The exit code of a command that runs here rather than in Hex.
@@ -1494,26 +1183,6 @@ mod tests {
         assert!(text.ends_with("Labs         none\n"));
         report.labs = vec!["live-text".into(), "meeting-shortcut".into()];
         assert!(human_status(&report).ends_with("Labs         live-text, meeting-shortcut\n"));
-    }
-
-    #[test]
-    fn status_reads_the_speech_backend() {
-        let mut report = StatusReport::default();
-        report.model.backend = Some(crate::transcription::SpeechBackend {
-            kind: "vulkan".into(),
-            device: "AMD Radeon RX 9060 XT".into(),
-            crash_fallback: false,
-        });
-        assert!(human_status(&report).contains("Speech       Vulkan — AMD Radeon RX 9060 XT\n"));
-        report.model.backend = Some(crate::transcription::SpeechBackend {
-            kind: "cpu".into(),
-            device: "CPU".into(),
-            crash_fallback: true,
-        });
-        assert!(human_status(&report).contains("Speech       CPU (GPU start crashed twice)\n"));
-        // A stopped or unloaded model reports no device, so the line goes.
-        report.model.backend = None;
-        assert!(!human_status(&report).contains("Speech       "));
     }
 
     #[test]

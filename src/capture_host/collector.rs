@@ -41,7 +41,7 @@ pub(super) fn collect(
     silent: bool,
     clip: bool,
     shift_start: bool,
-    words_cancel: transcribe_cpp::CancelToken,
+    words_cancel: crate::capture_host::CancelToken,
     hud_start: Option<SyncSender<bool>>,
 ) {
     let bundle = bundle.to_path_buf();
@@ -237,7 +237,7 @@ impl Drop for CancelBridge {
 /// Bridges transcribe.cpp's cooperative cancellation into the shared flag
 /// remote transcription reads; the watcher exits once the token cancels or
 /// the returned bridge drops (including on `Finish`).
-fn bridge_cancel(token: &transcribe_cpp::CancelToken) -> CancelBridge {
+fn bridge_cancel(token: &crate::capture_host::CancelToken) -> CancelBridge {
     let cancel = Arc::new(AtomicBool::new(token.is_cancelled()));
     let stop = Arc::new(AtomicBool::new(false));
     let weak = Arc::downgrade(&cancel);

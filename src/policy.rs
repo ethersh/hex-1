@@ -162,7 +162,6 @@ impl Policy {
         let lock = match name {
             "meetings.enabled" => Lock::Meetings,
             "capture.enabled" => Lock::Annotate,
-            "labs.app_model_switching" => Lock::Labs,
             _ => return None,
         };
         self.locks(lock).then_some(lock)
@@ -174,9 +173,6 @@ impl Policy {
             if self.labs_lock(feature).is_some() {
                 feature.set_field(settings, false);
             }
-        }
-        if self.locks(Lock::Labs) {
-            settings.labs.app_model_switching = false;
         }
         if self.locks(Lock::Meetings) {
             settings.meetings.enabled = false;
@@ -200,9 +196,6 @@ impl Policy {
             if self.labs_lock(feature).is_some() {
                 feature.set_field(settings, feature.on(saved));
             }
-        }
-        if self.locks(Lock::Labs) {
-            settings.labs.app_model_switching = saved.labs.app_model_switching;
         }
         if self.locks(Lock::Meetings) {
             settings.meetings.enabled = saved.meetings.enabled;

@@ -379,7 +379,7 @@ impl CaptureHost {
         lock(&self.outcomes).start(bundle.clone(), now, target.kind(), true);
         let (seal, sealed) = mpsc::sync_channel(1);
         let (start_tx, start_rx) = mpsc::sync_channel(1);
-        let words_cancel = transcribe_cpp::CancelToken::new();
+        let words_cancel = crate::capture_host::CancelToken::new();
         let thread_cancel = words_cancel.clone();
         let engine = self.engine.clone();
         let recording = bundle.clone();

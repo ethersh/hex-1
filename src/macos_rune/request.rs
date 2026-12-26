@@ -3,7 +3,6 @@
 //! panes send the same requests on every platform.
 
 use crate::desktop::host::{DesktopAction, DesktopShortcut};
-use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
 
 /// What the window asks the runtime, in the Linux service's vocabulary so
 /// the shared panes send the same requests on every platform.
@@ -21,20 +20,6 @@ pub(crate) enum Request {
         target: ShortcutTarget,
         shortcut: DesktopShortcut,
     },
-    ChooseModel {
-        model: TranscriptionModelId,
-        language: String,
-    },
-    /// The menu bar's model list: only installed models, never a download.
-    SelectInstalledModel(TranscriptionModelId),
-    /// `hex model use`: this exact selection, installed only, never a download.
-    UseInstalledSelection(TranscriptionSelection),
-    /// Labs › Model switch shortcut, or `hex model switch`: swap the dictation
-    /// model with the saved other one, installed only, through preparation.
-    SwapModel,
-    /// Snapshot from the main-thread TIS observer, not a shortcut event.
-    InputSourceChanged(Option<String>),
-    CancelModel,
     /// The window saved `settings.json`; adopt it.
     ReloadSettings,
 }
@@ -54,9 +39,6 @@ pub(crate) enum ShortcutTarget {
     Translate,
     /// Labs › Second dictation shortcut.
     SecondDictation,
-    /// Labs › Model switch shortcut: swaps the dictation model with the
-    /// saved other one.
-    ModelSwitch,
     /// Labs › Meeting shortcut: starts or stops recording a meeting.
     Meeting,
     /// Labs › More dictation shortcuts (macOS): row `index`.

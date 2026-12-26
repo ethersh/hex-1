@@ -38,7 +38,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,6 @@ use crate::audio::recording_environment::RecordingEnvironmentSession as Quiet;
 use crate::control::{ControlReply, ScrawlCaptureAction, ScrawlCaptureReport, ScrawlCaptureState};
 #[cfg(target_os = "macos")]
 use crate::dictation::audio::DictationAudio;
-use crate::transcription::engine::TranscriptionEngine;
-use crate::transcription::models::{ModelRuntime, TranscriptionModelId};
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use scrawl_capture::audio::RecordedAudio;
 use scrawl_capture::capture::{
@@ -64,8 +62,10 @@ use scrawl_capture::model::WordTiming;
 use scrawl_capture::transcribe::Transcriber;
 
 pub(crate) mod annotate_read;
+mod cancel;
 mod capsule_keys;
 mod collector;
+pub(crate) use cancel::CancelToken;
 use collector::collect;
 mod delivery;
 #[cfg(target_os = "macos")]
@@ -675,28 +675,11 @@ fn hex_engine_config() -> EngineConfig {
     config
 }
 
-/// The listener's dictation engine, for the one capture engine's
-/// transcriber; replaced when a listener starts captures.
-static DICTATION_ENGINE: Mutex<Option<Weak<TranscriptionEngine>>> = Mutex::new(None);
-
-/// Points captures at the listener's new engine after a model change.
-#[cfg(not(target_os = "macos"))]
-pub fn use_engine(engine: &Arc<TranscriptionEngine>) {
-    *DICTATION_ENGINE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(Arc::downgrade(engine));
-}
-
 /// The process's one capture engine (it keeps process-global state), made
 /// the first time captures turn on.
-fn shared_engine(
-    dictation: Option<&Arc<TranscriptionEngine>>,
-) -> Result<Arc<scrawl_capture::capture::Engine>> {
+fn shared_engine() -> Result<Arc<scrawl_capture::capture::Engine>> {
     scrawl_capture::capture::set_clock(|| CaptureInstant::now().as_nanos());
     static ENGINE: Mutex<Option<Arc<scrawl_capture::capture::Engine>>> = Mutex::new(None);
-    *DICTATION_ENGINE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = dictation.map(Arc::downgrade);
     let mut engine = ENGINE.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(engine) = &*engine {
         return Ok(engine.clone());
@@ -717,70 +700,15 @@ pub struct TimedWord {
     pub text: String,
 }
 
-/// How late a model's word times run, in ms: the median against Apple's
-/// SpeechAnalyzer on 36 real captures (fitted on half, checked on the
-/// other half; no drift, and the 30 s chunk seams cost nothing). Starts run
-/// later after a pause.
-#[derive(Debug, PartialEq)]
-struct WordLag {
-    start: i64,
-    /// For a word whose gap since the previous word's end is at least
-    /// `pause`, and for the first word.
-    start_after_pause: i64,
-    pause: i64,
-    end: i64,
-}
-
-/// Each measured model with the pinned file it was measured on. A model or
-/// file without an entry keeps its raw times: changing the pin drops the
-/// correction until it is measured again (a test fails to say so).
-const WORD_LAGS: &[(TranscriptionModelId, &str, WordLag)] = &[(
-    TranscriptionModelId::ParakeetUnifiedEnglish,
-    // parakeet-unified-en-0.6b-Q8_0.gguf, measured 2026-10-25.
-    "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
-    WordLag {
-        start: 280,
-        start_after_pause: 520,
-        pause: 250,
-        end: 195,
-    },
-)];
-
-fn word_lag(model: TranscriptionModelId) -> Option<&'static WordLag> {
-    let ModelRuntime::Gguf(artifact) = &crate::transcription::models::definition(model).runtime
-    else {
-        return None;
-    };
-    WORD_LAGS
-        .iter()
-        .find(|(id, sha256, _)| *id == model && *sha256 == artifact.sha256)
-        .map(|(_, _, lag)| lag)
-}
-
-/// The model's words in ms from the clip's start, moved earlier by `lag`.
-/// Pauses are judged on the raw times. Times stay at 0 or later, each word
-/// ends no earlier than it starts, and starts and ends never go backwards.
-/// Neighbours may overlap a little, as Apple's times do: starts move further
-/// than ends.
-fn corrected_words(words: Vec<TimedWord>, lag: Option<&WordLag>) -> Vec<WordTiming> {
-    let mut previous_end: Option<i64> = None;
+/// The words in ms from the clip's start, at 0 or later; each ends no earlier
+/// than it starts, and starts and ends never go backwards.
+fn ordered_words(words: Vec<TimedWord>) -> Vec<WordTiming> {
     let (mut floor_t0, mut floor_t1) = (0, 0);
     words
         .into_iter()
         .map(|word| {
-            let (mut t0, mut t1) = (word.start_ms, word.end_ms);
-            if let Some(lag) = lag {
-                let paused = previous_end.is_none_or(|end| t0 - end >= lag.pause);
-                previous_end = Some(t1);
-                t0 -= if paused {
-                    lag.start_after_pause
-                } else {
-                    lag.start
-                };
-                t1 -= lag.end;
-            }
-            let t0 = t0.max(floor_t0);
-            let t1 = t1.max(t0).max(floor_t1);
+            let t0 = word.start_ms.max(floor_t0);
+            let t1 = word.end_ms.max(t0).max(floor_t1);
             (floor_t0, floor_t1) = (t0, t1);
             WordTiming {
                 t0: t0 as u64,
@@ -957,7 +885,7 @@ struct Active {
     target: TargetKind,
     seal: SyncSender<Seal>,
     collector: JoinHandle<()>,
-    words_cancel: transcribe_cpp::CancelToken,
+    words_cancel: CancelToken,
     /// "While dictating", held until the capture stops.
     quiet: Option<Quiet>,
     /// A Screenshots recording ([`CaptureCommand::Clip`]).
@@ -1022,10 +950,7 @@ impl CaptureHost {
     /// The host when either Annotate (`capture.enabled`) or screen
     /// recording (`screen_recording_on`) is on; otherwise `None`, and no
     /// engine, thread, sink, or folder is created.
-    pub fn start(
-        engine: Option<Arc<TranscriptionEngine>>,
-        environment: &Environment,
-    ) -> Option<Self> {
+    pub fn start(environment: &Environment) -> Option<Self> {
         #[cfg(not(target_os = "macos"))]
         staging::startup();
         let features = Features::current();
@@ -1040,7 +965,7 @@ impl CaptureHost {
         if features.recording {
             tracing::info!("screen recording is on");
         }
-        let host = shared_engine(engine.as_ref()).and_then(|engine| {
+        let host = shared_engine().and_then(|engine| {
             let outcomes = Arc::new(Mutex::new(Outcomes::owned_by_host(&outcomes::FEED)));
             let mut host = Self::with_outcomes(engine, None, outcomes, features)?;
             host.environment = Some(environment.clone());
@@ -1056,7 +981,6 @@ impl CaptureHost {
     /// Turning both off cancels the active capture and stops every thread.
     pub fn reconcile(
         host: &mut Option<Self>,
-        engine: Option<&Arc<TranscriptionEngine>>,
         environment: &Environment,
         audio: &impl AudioTimeline,
     ) {
@@ -1072,7 +996,7 @@ impl CaptureHost {
                 if retry_at.is_some_and(|at| Instant::now() < at) {
                     return;
                 }
-                *host = Self::start(engine.cloned(), environment);
+                *host = Self::start(environment);
                 if let Some(started) = host {
                     started.replay.reconcile(audio, &started.outcomes);
                 }
@@ -1809,7 +1733,7 @@ impl CaptureHost {
             self.input.recording(Some(&bundle));
         }
         let (seal, sealed) = mpsc::sync_channel(1);
-        let words_cancel = transcribe_cpp::CancelToken::new();
+        let words_cancel = CancelToken::new();
         let collector = {
             let words_cancel = words_cancel.clone();
             let engine = self.engine.clone();
@@ -2743,8 +2667,7 @@ pub fn replay(wavs: &[PathBuf]) -> Result<PathBuf> {
         samples.extend(audio);
     }
     let sample_rate = sample_rate.ok_or_else(|| eyre!("no WAV files"))?;
-    let engine = Arc::new(TranscriptionEngine::start(Default::default())?);
-    let mut host = CaptureHost::with(shared_engine(Some(&engine))?, None)?;
+    let mut host = CaptureHost::with(shared_engine()?, None)?;
     let timeline = WavTimeline {
         samples: Arc::new(samples),
         sample_rate,
@@ -4137,7 +4060,7 @@ mod tests {
         // While Annotate and Labs › Capture are off, no host, engine, thread,
         // or sink exists.
         if !crate::app_settings::capture_on() && !crate::labs::capture() {
-            assert!(CaptureHost::start(None, &Environment::for_test()).is_none());
+            assert!(CaptureHost::start(&Environment::for_test()).is_none());
         }
     }
 
@@ -5188,66 +5111,5 @@ mod tests {
         drop(watch);
         outcomes.start(one, since, TargetKind::Pointer, false);
         assert!(feed.watchers.lock().unwrap().is_empty());
-    }
-
-    fn words(times: &[(&str, i64, i64)]) -> Vec<TimedWord> {
-        times
-            .iter()
-            .map(|&(text, start_ms, end_ms)| TimedWord {
-                start_ms,
-                end_ms,
-                text: text.into(),
-            })
-            .collect()
-    }
-
-    fn times(words: &[WordTiming]) -> Vec<(u64, u64)> {
-        words.iter().map(|word| (word.t0, word.t1)).collect()
-    }
-
-    #[test]
-    fn word_times_move_earlier_by_the_measured_lag() {
-        let lag = word_lag(TranscriptionModelId::ParakeetUnifiedEnglish);
-        let corrected = corrected_words(
-            words(&[
-                // The first word counts as after a pause.
-                ("one", 600, 900),
-                ("two", 900, 1_200),
-                // 400 ms since "two" ended: a pause.
-                ("three", 1_600, 1_900),
-                // 200 ms: not a pause.
-                ("four", 2_100, 2_150),
-            ]),
-            lag,
-        );
-        assert_eq!(
-            times(&corrected),
-            [(80, 705), (620, 1_005), (1_080, 1_705), (1_820, 1_955)]
-        );
-        assert_eq!(corrected[2].text, "three");
-
-        // Times stay at 0 or later and never go backwards.
-        let clamped = corrected_words(
-            words(&[("a", 100, 150), ("b", 1_000, 1_300), ("c", 900, 950)]),
-            lag,
-        );
-        assert_eq!(times(&clamped), [(0, 0), (480, 1_105), (620, 1_105)]);
-    }
-
-    #[test]
-    fn only_a_measured_model_and_file_is_corrected() {
-        for (model, _, lag) in WORD_LAGS {
-            assert_eq!(
-                word_lag(*model),
-                Some(lag),
-                "{} has a new pinned file: measure its word lag again \
-                 (docs/hex-annotation.md) before keeping the correction",
-                model.as_str()
-            );
-        }
-        assert_eq!(word_lag(TranscriptionModelId::ParakeetV3), None);
-        assert_eq!(word_lag(TranscriptionModelId::AppleSpeech), None);
-        let raw = corrected_words(words(&[("one", 600, 900), ("two", 900, 1_200)]), None);
-        assert_eq!(times(&raw), [(600, 900), (900, 1_200)]);
     }
 }

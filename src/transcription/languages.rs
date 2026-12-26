@@ -42,12 +42,10 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("et", "Estonian"),
     ("lv", "Latvian"),
     ("lt", "Lithuanian"),
-    ("mt", "Maltese"),
     ("sk", "Slovak"),
     ("sl", "Slovenian"),
     ("mk", "Macedonian"),
     ("fil", "Filipino"),
-    ("km", "Khmer"),
     ("az", "Azerbaijani"),
     ("ca", "Catalan"),
 ];
@@ -115,11 +113,6 @@ pub(crate) const OTHER_LANGUAGES: &[(&str, &str)] = &[
     ("su", "Sundanese"),
 ];
 
-/// Whether Settings lists `code` for every model that supports it.
-pub(crate) fn is_listed(code: &str) -> bool {
-    LANGUAGES.iter().any(|(candidate, _)| *candidate == code)
-}
-
 /// The language's English name, or its code when Hex has none.
 pub fn language_name(code: &str) -> &str {
     LANGUAGES
@@ -143,8 +136,8 @@ mod tests {
 
     #[test]
     fn menu_order_puts_auto_first_then_names_alphabetically() {
-        let ordered = menu_order(&["en", "zh", "mt", "ms", AUTO_LANGUAGE, "yue"]);
-        assert_eq!(ordered, [AUTO_LANGUAGE, "yue", "en", "ms", "mt", "zh"]);
+        let ordered = menu_order(&["en", "zh", "mk", "ms", AUTO_LANGUAGE, "yue"]);
+        assert_eq!(ordered, [AUTO_LANGUAGE, "yue", "en", "mk", "ms", "zh"]);
     }
 
     #[test]
@@ -154,10 +147,8 @@ mod tests {
         assert_eq!(ordered.len(), codes.len());
         assert_eq!(ordered[0], AUTO_LANGUAGE, "Auto stays first");
         assert_eq!(ordered[1], "ar", "Arabic is first by name, not English");
-        let malay = ordered.iter().position(|code| *code == "ms").unwrap();
-        let maltese = ordered.iter().position(|code| *code == "mt").unwrap();
-        let mandarin = ordered.iter().position(|code| *code == "zh").unwrap();
-        assert!(malay < maltese && maltese < mandarin);
+        let place = |code| ordered.iter().position(|other| *other == code).unwrap();
+        assert!(place("mk") < place("ms") && place("ms") < place("zh"));
     }
 
     #[test]

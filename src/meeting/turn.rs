@@ -78,8 +78,7 @@ pub(crate) fn coalesce_with_options(
                 && !trimmed.is_empty()
                 && !turn.text.trim_end().ends_with([')', ']', '}'])
             {
-                recased =
-                    crate::transcription::engine::pause_casing::join(&mut turn.text, trimmed, &[]);
+                recased = crate::transcription::pause_casing::join(&mut turn.text, trimmed, &[]);
                 recased.as_str()
             } else {
                 trimmed

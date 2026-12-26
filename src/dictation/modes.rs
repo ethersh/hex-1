@@ -139,21 +139,6 @@ pub(crate) fn uses_page(settings: &DictationProcessingSettings) -> bool {
             })
 }
 
-/// The speech model and language the mode matching the focused context
-/// carries, else Global's. `None` means the mode never switches.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn speech_for(
-    settings: &DictationProcessingSettings,
-    application: Option<&str>,
-    browser_host: Option<&str>,
-) -> Option<crate::app_settings::KeyboardModelChoice> {
-    Profiles::from_settings(settings).speech_for(&crate::dictation::context::ContextSnapshot {
-        application: application.map(str::to_owned),
-        browser_url: browser_host.and_then(|host| Url::parse(&format!("https://{host}")).ok()),
-        ..Default::default()
-    })
-}
-
 /// Hosts compare case-insensitively with any trailing dot removed,
 /// matching the macOS browser-host semantics.
 pub fn normalize_host(host: &str) -> String {
@@ -202,16 +187,24 @@ mod tests {
                 .iter()
                 .cloned()
                 .map(|mut mode| {
-                    mode.speech = Some(crate::app_settings::KeyboardModelChoice {
-                        language: mode.name.clone(),
-                        model: crate::transcription::models::TranscriptionModelId::ParakeetV3,
-                    });
+                    mode.vocabulary = vec![crate::dictation::vocabulary::VocabularyEntry {
+                        term: mode.name.clone(),
+                        sounds_like: Vec::new(),
+                    }];
                     mode
                 })
                 .collect(),
             ..Default::default()
         };
-        speech_for(&settings, application, host).map(|choice| choice.language)
+        let context = crate::dictation::context::ContextSnapshot {
+            application: application.map(str::to_owned),
+            browser_url: host.map(|host| url::Url::parse(&format!("https://{host}/")).unwrap()),
+            ..Default::default()
+        };
+        crate::dictation::config::build_dictation_profiles(&settings)
+            .vocabulary_for(&context)
+            .first()
+            .map(|entry| entry.term.clone())
     }
 
     fn runtime(settings: impl FnOnce(&mut AppSettings)) -> ModeRuntime {
@@ -382,47 +375,6 @@ mod tests {
             ..crate::dictation::context::ContextSnapshot::default()
         };
         assert!(runtime.profiles.processes(&context));
-    }
-
-    #[test]
-    fn a_modes_speech_choice_matches_its_application_or_website_else_global() {
-        use crate::app_settings::KeyboardModelChoice;
-        use crate::transcription::models::TranscriptionModelId;
-        let choice = |language: &str| KeyboardModelChoice {
-            model: TranscriptionModelId::ParakeetV3,
-            language: language.into(),
-        };
-        let settings = DictationProcessingSettings {
-            default_mode: DictationMode {
-                speech: Some(choice("en")),
-                ..DictationMode::default()
-            },
-            modes: vec![
-                DictationMode {
-                    applications: vec!["code".into()],
-                    speech: Some(choice("de")),
-                    ..DictationMode::default()
-                },
-                DictationMode {
-                    browser_hosts: vec!["x.com".into()],
-                    speech: Some(choice("es")),
-                    ..DictationMode::default()
-                },
-            ],
-        };
-        let matched = |application: Option<&str>, host: Option<&str>| {
-            speech_for(&settings, application, host).map(|choice| choice.language)
-        };
-
-        assert_eq!(matched(Some("code"), None).as_deref(), Some("de"));
-        // A website is more specific than an application.
-        assert_eq!(
-            matched(Some("chrome"), Some("x.com")).as_deref(),
-            Some("es")
-        );
-        // Nothing matches, so Global's own choice applies.
-        assert_eq!(matched(Some("notepad"), None).as_deref(), Some("en"));
-        assert_eq!(matched(None, None).as_deref(), Some("en"));
     }
 
     #[test]

@@ -205,7 +205,7 @@ mod tests {
     fn an_absent_parameter_asks_for_no_timings() {
         for path in [
             "/transcriptions",
-            "/transcriptions?model=parakeet_v2",
+            "/transcriptions?model=soniox",
             "/transcriptions?timestamps=none",
         ] {
             assert_eq!(requested(path), Ok(TimestampLevel::None), "{path}");
@@ -219,7 +219,7 @@ mod tests {
             TimestampLevel::Segment
         );
         assert_eq!(
-            requested("/transcriptions?model=parakeet_v2&timestamps=word").unwrap(),
+            requested("/transcriptions?model=soniox&timestamps=word").unwrap(),
             TimestampLevel::Word
         );
         for query in [
@@ -243,16 +243,16 @@ mod tests {
     fn the_lab_gates_a_timed_request_before_the_audio_body_is_read() {
         let api = start(off());
         assert_eq!(
-            refused(&api, "/transcriptions?model=parakeet_v2&timestamps=word"),
+            refused(&api, "/transcriptions?model=soniox&timestamps=word"),
             (403, r#"{"code":"timestamps-disabled"}"#.into())
         );
         // The untimed request is not refused by this lab at all.
-        let (status, body) = refused(&api, "/transcriptions?model=parakeet_v2");
+        let (status, body) = refused(&api, "/transcriptions?model=soniox");
         assert_eq!(status, 409, "{body}");
-        assert_eq!(body, r#"{"code":"model-not-ready"}"#);
+        assert_eq!(body, r#"{"code":"api-key-missing"}"#);
         // An invalid value is answered as invalid even while the lab is off.
         assert_eq!(
-            refused(&api, "/transcriptions?model=parakeet_v2&timestamps=loud"),
+            refused(&api, "/transcriptions?model=soniox&timestamps=loud"),
             (400, r#"{"code":"invalid-request"}"#.into())
         );
     }
@@ -350,14 +350,5 @@ mod tests {
         assert_eq!(refusal.status, 403);
         assert_eq!(refusal.body, br#"{"code":"timestamps-disabled"}"#);
         assert!(gate(TimestampLevel::Segment, &on()).is_ok());
-    }
-
-    #[test]
-    fn a_model_without_that_level_answers_unsupported_timestamps() {
-        let response = super::super::transcriptions::transcription_error(
-            crate::transcription::service::TranscriptionServiceError::Timestamps,
-        );
-        assert_eq!(response.status, 422);
-        assert_eq!(response.body, br#"{"code":"unsupported-timestamps"}"#);
     }
 }

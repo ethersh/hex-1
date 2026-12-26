@@ -22,8 +22,6 @@ pub enum HotkeySlot {
     CaptureReplay,
     /// Labs › Second dictation shortcut.
     SecondDictation,
-    /// Labs › Model switch shortcut.
-    ModelSwitch,
     /// Labs › Meeting shortcut.
     Meeting,
     /// Labs › More dictation shortcuts (macOS): row `index`'s binding.
@@ -118,23 +116,6 @@ impl HotkeySlot {
                     && s.second_dictation_hotkey
                         .as_ref()
                         .is_some_and(|b| cfg!(target_os = "macos") || b.key.is_some())
-            },
-        },
-        SlotDescriptor {
-            slot: Self::ModelSwitch,
-            key: "model_switch_hotkey",
-            get: |s| s.model_switch_hotkey.as_ref(),
-            set: |s, b| s.model_switch_hotkey = Some(b),
-            reset: |s| s.model_switch_hotkey = None,
-            clear: Some(|s| s.model_switch_hotkey = None),
-            // Every OS matches it as a key press, so a keyless binding never
-            // runs and takes no key from another shortcut.
-            reserved_against: |s, _| {
-                s.labs.model_switch_shortcut
-                    && s.model_switch_other.is_some()
-                    && s.model_switch_hotkey
-                        .as_ref()
-                        .is_some_and(|b| b.key.is_some())
             },
         },
         SlotDescriptor {
@@ -394,9 +375,6 @@ impl AppSettings {
             typed_text: self.active_typed_text_hotkey().map(HotkeyBinding::runtime),
             second_dictation: self
                 .active_second_dictation_hotkey()
-                .map(HotkeyBinding::runtime),
-            model_switch: self
-                .active_model_switch_hotkey()
                 .map(HotkeyBinding::runtime),
             meeting: self.active_meeting_hotkey().map(HotkeyBinding::runtime),
             translate: self.active_translate_hotkey().map(HotkeyBinding::runtime),

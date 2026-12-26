@@ -86,8 +86,6 @@ fn on(s: &Onboard) -> Option<&Playing> {
         .playing
         .as_ref()
         .filter(|p| s.now < p.from + p.scene.duration() + HOLD)
-        // A download that stopped says so instead.
-        .filter(|_| s.live.as_ref().is_none_or(|live| !live.failed))
 }
 
 /// A sketch is on screen.
@@ -97,11 +95,7 @@ pub(crate) fn playing(s: &Onboard) -> bool {
 
 /// `"Watch another one"` would play something.
 fn offered(s: &Onboard) -> bool {
-    s.step() == Step::Waiting
-        && !s.can_hear()
-        && !playing(s)
-        && s.sketches.played < SKETCHES.len()
-        && s.live.as_ref().is_none_or(|live| !live.failed)
+    s.step() == Step::Waiting && !s.can_hear() && !playing(s) && s.sketches.played < SKETCHES.len()
 }
 
 /// Plays the next sketch.

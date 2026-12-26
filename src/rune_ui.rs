@@ -42,6 +42,7 @@ macro_rules! pickable {
 
 mod activity;
 mod agent_card;
+mod api_key;
 mod calls;
 #[cfg(hex_capture)]
 mod capture;
@@ -54,8 +55,6 @@ pub(crate) mod deep_link;
 mod drop_transcribe;
 mod explainer;
 mod find_popover;
-mod found;
-mod found_choice;
 mod fun;
 mod general;
 pub(crate) mod glass;
@@ -82,8 +81,6 @@ mod captures;
 mod meetings_host;
 pub(crate) use meetings::MeetingFailureKind;
 pub(crate) use meetings_host::{meeting_edit_failed, meeting_failed, meeting_settings_saved};
-mod model_details;
-mod model_import;
 mod models;
 mod modes;
 mod notes_writer;
@@ -117,11 +114,11 @@ mod sidebar;
 mod sidebar_update;
 mod sidebar_v2;
 mod sound_sets;
-mod speech_model;
 pub(crate) mod translate;
 pub(crate) mod vocabulary;
 mod whats_new;
 mod window_lifecycle;
+mod window_view;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -133,10 +130,9 @@ use rune::{
 use crate::app_settings::{AppSettings, HotkeyBinding, HotkeyKey, HotkeyModifiers, ModifierSide};
 use crate::desktop::host::{
     DesktopAction, DesktopGrantedShortcut, DesktopListenerSnapshot, DesktopShortcuts,
-    DesktopTranscriptionSnapshot, DesktopUpdateStatus,
+    DesktopUpdateStatus,
 };
 use crate::desktop::i18n::{tr, tr_fill};
-use crate::transcription::models::TranscriptionModelId;
 pub(crate) use compositor::WindowCompositor;
 use compositor::release_compositor_resources;
 use controls::{METRICS, Paint};
@@ -149,6 +145,7 @@ use settings::Capture;
 pub(crate) use shortcut_rule::shortcut_rules;
 use sidebar::{BuildKind, Pane, pane_header_rule, sidebar};
 use window_lifecycle::{leave_hidden_pane, on_close, on_visibility};
+use window_view::view;
 
 /// How long typing pauses before a text field's edit is saved.
 const DRAFT_DELAY: Duration = Duration::from_millis(250);
@@ -345,8 +342,8 @@ fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Destination {
     Settings,
-    /// Settings with the transcription picker open.
-    Models,
+    /// Settings with the Soniox API key open.
+    ApiKey,
     /// Settings with Remote dictation settings open.
     RemoteDictation,
     /// The Meetings pane, with a meeting selected when given.
@@ -365,7 +362,6 @@ pub(crate) fn destination(pane: Option<crate::control::Pane>) -> Destination {
     use crate::control::Pane as Named;
     match pane {
         None | Some(Named::Settings) => Destination::Settings,
-        Some(Named::Models) => Destination::Models,
         Some(Named::Modes) => Destination::Modes,
         Some(Named::History) => Destination::History,
         Some(Named::Meetings) => Destination::Meetings(None),
@@ -375,7 +371,7 @@ pub(crate) fn destination(pane: Option<crate::control::Pane>) -> Destination {
 /// Shows `destination` in the window (the caller opens it).
 pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {
     let pane = match &destination {
-        Destination::Settings | Destination::Models | Destination::RemoteDictation => Pane::General,
+        Destination::Settings | Destination::ApiKey | Destination::RemoteDictation => Pane::General,
         Destination::Meetings(_) => Pane::Meetings,
         Destination::Modes => {
             if crate::labs::Feature::ModesEditor.on(&ui.settings) {
@@ -393,7 +389,7 @@ pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {
         ui.select_pane(pane, tx);
     }
     match destination {
-        Destination::Models => picker::open(ui),
+        Destination::ApiKey => api_key::open(ui),
         Destination::RemoteDictation => picker::remote::open(ui),
         Destination::Meetings(Some(id)) => {
             ui.meetings.view = meetings::View::Recordings;
@@ -500,7 +496,6 @@ struct HostState {
 struct ServiceView {
     listener: DesktopListenerSnapshot,
     operation_error: Option<String>,
-    transcription: DesktopTranscriptionSnapshot,
     update_status: DesktopUpdateStatus,
     update_notes: Option<crate::desktop::host::UpdateNotes>,
     /// Why this Hex can't update itself, beside Download update (Windows).
@@ -515,9 +510,6 @@ pub(crate) struct Ui {
     #[cfg(hex_live_knobs)]
     knob_target: Option<knobs::Target>,
     settings: AppSettings,
-    /// A test's preferred system language, instead of the host locale.
-    #[cfg(test)]
-    preferred_language: Option<String>,
     service: Service,
     /// This window's app, to know whether it shows (`app` sets it).
     window: Option<rune::AppHandle<Ui>>,
@@ -546,7 +538,6 @@ pub(crate) struct Ui {
     /// When Windows and Linux last listed keyboard input sources; macOS's
     /// native host lists them.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
-    input_sources_listed_at: f64,
     /// A listing in flight. Listing reads CoreAudio or COM endpoint
     /// properties, which can block, so it runs off the UI thread.
     microphones_listing:
@@ -578,8 +569,6 @@ pub(crate) struct Ui {
     /// General's Control with an agent card: each agent's hex skill and the
     /// hex link.
     agent_card: agent_card::AgentCard,
-    /// The model the service was last seen preparing, and since when.
-    preparing: Option<(TranscriptionModelId, Instant)>,
     /// When a text field last changed without being saved.
     draft_since: Option<Instant>,
     duck_volume_drag: Option<f32>,
@@ -600,7 +589,6 @@ pub(crate) struct Ui {
     output: output::OutputPane,
     picker: picker::Picker,
     /// Speech models already on this computer, and choosing one.
-    found: found::FoundState,
     explainer: explainer::Explainer,
     sound_sets: sound_sets::SoundSets,
     /// Meetings › Settings' Calls sheet and the calls Hex has seen.
@@ -716,8 +704,6 @@ impl Ui {
             #[cfg(hex_live_knobs)]
             knob_target: None,
             settings,
-            #[cfg(test)]
-            preferred_language: None,
             service,
             view: None,
             error: None,
@@ -729,7 +715,6 @@ impl Ui {
             microphones: Ok(Default::default()),
             microphones_route: None,
             microphones_listed_at: 0.0,
-            input_sources_listed_at: f64::NEG_INFINITY,
             microphones_listing: None,
             mic_level: general::MicLevel::default(),
             find: Default::default(),
@@ -748,7 +733,6 @@ impl Ui {
             capture: Capture::Idle,
             vocabulary,
             agent_card: agent_card::AgentCard::default(),
-            preparing: None,
             draft_since: None,
             duck_volume_drag: None,
             models: models::Models::default(),
@@ -763,7 +747,6 @@ impl Ui {
             modes,
             output: output::OutputPane::default(),
             picker: picker::Picker::default(),
-            found: found::FoundState::default(),
             explainer: explainer::Explainer::default(),
             sound_sets: sound_sets::SoundSets::default(),
             calls: calls::Calls::default(),
@@ -809,8 +792,7 @@ impl Ui {
         );
         #[cfg(hex_capture)]
         let live_pane = live_pane || matches!(self.pane, Pane::Annotate | Pane::Capture);
-        self.preparing.is_some()
-            || self.microphones_listing.is_some()
+        self.microphones_listing.is_some()
             || self.platform.login_item.is_none()
             || self.platform.login_item_checking
             || !matches!(self.capture, Capture::Idle)
@@ -824,16 +806,6 @@ impl Ui {
     /// A scene or test: nothing here runs on real time.
     fn is_fixture(&self) -> bool {
         matches!(self.service, Service::Fixture(_))
-    }
-
-    /// The person's first preferred system language: a test's when it sets
-    /// one, else the host locale.
-    fn preferred_language(&self) -> String {
-        #[cfg(test)]
-        if let Some(language) = &self.preferred_language {
-            return language.clone();
-        }
-        crate::desktop::i18n::preferred_language()
     }
 
     fn send(&mut self, request: Request) {
@@ -1169,7 +1141,7 @@ impl Ui {
             return;
         };
         match old {
-            Modal::Picker => picker::on_close(self),
+            Modal::ApiKey => api_key::on_close(self),
             Modal::RemoteDictation => picker::remote::on_close(self),
             Modal::Explainer => {}
             Modal::SoundSets => sound_sets::on_close(self),
@@ -1306,8 +1278,7 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         if modal == Modal::RemoteDictation && picker::remote::close_overlay(ui) {
             return true;
         }
-        let inner_menu = (modal == Modal::Calls && matches!(ui.open, Some(Menu::Call(_))))
-            || (modal == Modal::Picker && ui.open == Some(Menu::Pick("picker-language")));
+        let inner_menu = modal == Modal::Calls && matches!(ui.open, Some(Menu::Call(_)));
         if inner_menu {
             ui.open = None;
         } else {
@@ -1398,7 +1369,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= ui.modes.poll(ui.live());
     changed |= modes::poll_chooser(ui);
-    changed |= model_import::poll(ui);
+    changed |= api_key::poll(ui);
     changed |= meetings::poll(ui, now, tx);
     changed |= meetings::audio_source::poll(ui, clock);
     changed |= vocabulary::poll(ui);
@@ -1409,7 +1380,6 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= picker::remote::poll(ui, tx);
     changed |= drop_transcribe::poll(ui);
-    changed |= found::poll(ui);
     let login_unknown = ui.platform.login_item.is_none();
     changed |= settings::poll_microphones(ui);
     // General names the input in use; list again when the OS reports an
@@ -1433,10 +1403,6 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     }
     platform_settings::update_shown_permissions(ui);
     changed |= ui.host.poll(&mut ui.platform);
-    #[cfg(not(target_os = "macos"))]
-    {
-        changed |= settings::poll_input_sources(ui, clock);
-    }
     // macOS reports the login item moments after launch; its switch replaces
     // "Checking…" at once instead of fading in and reflowing the row.
     if login_unknown && ui.platform.login_item.is_some() {
@@ -1480,14 +1446,6 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     // The lab, the selected meeting's status, or its notes can take the
     // selection away between frames.
     changed |= meetings::settle_selection(ui);
-    let preparing = ui
-        .view
-        .as_ref()
-        .and_then(|view| view.transcription.preparing);
-    if preparing != ui.preparing.map(|(model, _)| model) {
-        ui.preparing = preparing.map(|model| (model, now));
-        changed = true;
-    }
     changed |= onboarding::poll(ui);
     changed |= onboarding_kit::live::poll(ui, tx);
     changed |= general::poll_level(ui, clock, tx);
@@ -1506,160 +1464,6 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
 // ---------------------------------------------------------------------------
 // View
 
-fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
-    let text_scale = cx.system_text_scale();
-    cx.zoom(text_scale);
-    ui.window_scale.observe(text_scale, cx.window_size());
-    let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let refined = crate::labs::refined_navigation(&ui.settings.labs);
-    let p = controls::settings_paint(
-        Paint::window_with(dark, cx.env().scale, refined).viewport(cx.window_size()),
-        ui,
-    )
-    .landing(find_popover::landing(ui));
-    #[cfg(hex_live_knobs)]
-    let p = knobs::paint(p, ui);
-    // The native title bar takes the window's background and light/dark mode,
-    // so its text and buttons stay readable while Labs › Appearance forces a
-    // theme. winit repaints the frame from the OS theme on every settings
-    // broadcast, so `match_title_bar` records this frame's theme and a window
-    // subclass re-applies it after each one while a theme is forced.
-    #[cfg(target_os = "windows")]
-    crate::windows::rune::match_title_bar(p.k.c.bg_deep, dark, cx.system_dark());
-    // Menus and popovers mount above the page (rune-kit overlays).
-    let mut layer = Vec::new();
-    let (actions, body) = match ui.pane {
-        _ if ui.labs_open => (
-            labs::header_actions(ui, p),
-            labs::page(ui, p, cx, &mut layer),
-        ),
-        Pane::General => (Vec::new(), general::pane(ui, p, &mut layer)),
-        Pane::Shortcuts => shortcuts::pane(ui, p),
-        Pane::Output => (
-            Vec::new(),
-            output::pane(ui, p, cx.is_reduced_motion(), &mut layer),
-        ),
-        Pane::Modes => modes::pane(ui, p, &mut layer),
-        Pane::History => history::pane(ui, p, &mut layer),
-        Pane::Meetings => meetings::pane(ui, p, &mut layer),
-        #[cfg(hex_capture)]
-        Pane::Annotate => (Vec::new(), capture::annotate_pane(ui, p, &mut layer)),
-        #[cfg(hex_capture)]
-        Pane::Capture => (Vec::new(), capture::pane(ui, p, &mut layer)),
-        Pane::VoiceFilter => (Vec::new(), fun::pane(ui, p)),
-        Pane::HudLab => hud_lab::pane(ui, p),
-        Pane::Activity => activity::pane(ui, p),
-        Pane::WhatsNew => (Vec::new(), whats_new::feed(ui, p)),
-    };
-    // A feature that is off names itself on its setup screen: no pane
-    // header sits above it.
-    let setup = !ui.labs_open
-        && match ui.pane {
-            Pane::Meetings => meetings::setup_shown(ui),
-            #[cfg(hex_capture)]
-            Pane::Annotate => capture::annotate_setup_shown(ui),
-            _ => false,
-        };
-    let margin = tune!(p, panel_pad, 8.0);
-    let mut panel = col()
-        .key("panel")
-        .role("main")
-        .grow(1.0)
-        .shrink()
-        .mt(margin)
-        .mr(margin)
-        .mb(margin)
-        .fill(tune!(p, panel_fill, surface, p.k.c.bg_base))
-        .clip_soft(0.0);
-    panel = controls::panel_surface(p, panel);
-    if !setup {
-        panel = panel
-            .child(sidebar::pane_header_for(ui, p, actions))
-            .children((!p.rows_v2).then(|| pane_header_rule(p)));
-    }
-    // With no header, the setup screen's empty top still moves the window.
-    let body = if setup {
-        sidebar::title_bar(body)
-    } else {
-        body
-    };
-    let panel = panel.child(body);
-    // The OS window is the accessibility tree's root; this box adds nothing
-    // to it.
-    let window = row()
-        .key("window")
-        .role("none")
-        .fill(tune!(p, window_fill, surface, p.k.c.bg_deep))
-        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
-        .child(sidebar(ui, p, cx))
-        .child(panel);
-    explainer::sync_reduced_motion(ui, cx);
-    match ui.modal {
-        Some(Modal::Picker) => layer.extend(picker::modal(ui, p)),
-        Some(Modal::RemoteDictation) => layer.extend(picker::remote::modal(ui, p)),
-        Some(Modal::Explainer) => layer.extend(explainer::modal(ui, cx, p)),
-        Some(Modal::SoundSets) => layer.extend(sound_sets::modal(ui, p)),
-        Some(Modal::Vocabulary) => layer.extend(vocabulary::modal(ui, p)),
-        Some(Modal::Calls) => layer.extend(calls::modal(ui, p)),
-        Some(Modal::HistoryStats) => {
-            layer.extend(history::stats_modal(ui, p, cx).into_iter().flatten());
-        }
-        Some(Modal::AgentSetup) => layer.extend(agent_card::modal(ui, p)),
-        #[cfg(hex_capture)]
-        Some(Modal::RoutingRules) => layer.extend(scrawl::routing_rules::modal(ui, p)),
-        None => {}
-    }
-    #[cfg(all(target_os = "macos", hex_capture))]
-    layer.extend(paste_picker::preview(ui, p));
-    layer.extend(translate::preview(ui, p));
-    if let Some(first_run) = onboarding_kit::live::overlay(ui, p, cx.is_reduced_motion()) {
-        layer.push(first_run);
-    }
-    find_popover::layer(ui, p, window_lifecycle::viewport_size(cx), &mut layer);
-    // A file drag shows over everything else in the window, the first run
-    // included.
-    layer.extend(drop_transcribe::overlay(ui, p));
-    #[cfg(hex_live_knobs)]
-    let root = knobs::root(ui, p, cx.window_size().0, window, layer);
-    #[cfg(not(hex_live_knobs))]
-    let root = rune_kit::root(window, layer);
-    let root = root.on_window_focus(window_focused);
-    // The lab off leaves the window with no drop target at all.
-    if drop_transcribe::on(ui) {
-        drop_transcribe::drop_target(root)
-    } else {
-        root
-    }
-}
-
-fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
-    explainer::window_focused(ui, focused, tx);
-    if focused {
-        ui.send(Request::Desktop(DesktopAction::WindowFocused));
-        // An agent installed since, or a link made in a terminal, shows;
-        // General and the onboarding finale also re-read Launch at login in
-        // case the user changed approval in OS startup settings.
-        if ui.pane == Pane::General {
-            agent_card::refresh(ui);
-        }
-        if ui.pane == Pane::General || ui.tour.is_some() {
-            ui.host.refresh_login_item(&mut ui.platform);
-        }
-    }
-    // Screen Recording is often switched on in System Settings, so the
-    // Annotate pane reads it again as soon as Hex comes back.
-    #[cfg(hex_capture)]
-    if focused && matches!(ui.pane, Pane::Annotate | Pane::Capture) && ui.platform.scrawl.is_some()
-    {
-        ui.ask(platform::PlatformRequest::Scrawl(
-            platform::ScrawlRequest::Refresh,
-        ));
-        if ui.settings.labs.annotate_agent_install {
-            ui.agents.refresh();
-        }
-    }
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
@@ -1671,9 +1475,6 @@ mod accessibility_tests;
 
 #[cfg(test)]
 mod snap_isolation;
-
-#[cfg(test)]
-mod keyboard_model_tests;
 
 #[cfg(test)]
 mod settings_rows_tests;

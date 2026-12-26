@@ -26,25 +26,17 @@ impl ImportGates {
         Self {
             lab: crate::labs::meeting_import_cli(),
             meetings: crate::app_settings::meetings_enabled(),
-            model: selected_model_installed(),
+            model: can_transcribe(),
         }
     }
 }
 
-/// The check the import itself makes first: a model it can't run would
-/// fail on the worker, after the command already answered.
-fn selected_model_installed() -> Result<(), String> {
+/// The check the import itself makes first: no saved API key would fail on the worker, after the command already answered.
+fn can_transcribe() -> Result<(), String> {
     let (_, selection) = crate::app_settings::transcription_selection();
-    let model =
-        crate::transcription::models::validate(&selection).map_err(|error| format!("{error:#}"))?;
-    if crate::transcription::models::is_installed(&model, &selection.language) {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} is not installed; install it in Hex or with `hex model install`",
-            model.name
-        ))
-    }
+    crate::transcription::models::validate(&selection)
+        .and_then(|()| crate::transcription::require_key())
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// The recorder request `hex meetings import` sends, with the reply naming

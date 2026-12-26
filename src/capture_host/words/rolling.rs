@@ -1,4 +1,4 @@
-//! Opportunistic, non-overlapping pieces on the shared model owner. Audio is
+//! Opportunistic, non-overlapping pieces sent while the capture records. Audio is
 //! already durable before it is offered here. One pending request is the
 //! entire queue; backlog abandons this optimization, never the recording.
 
@@ -6,17 +6,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
 use scrawl_capture::audio::RecordedAudio;
 use scrawl_capture::model::TranscriptData;
 use scrawl_capture::transcribe::Transcriber;
-use transcribe_cpp::CancelToken;
 
 use super::{ChosenTranscriber, HeardPiece, TranscribedPieces, heard_words, words_from_transcript};
-use crate::capture_host::{DICTATION_ENGINE, SAMPLE_RATE};
-use crate::transcription::engine::{TranscriptionEngine, dictation_transcribing};
-use crate::transcription::gguf_session::{quiet_cut, with_job_cancel};
-use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
+use crate::capture_host::{CancelToken, SAMPLE_RATE};
+use crate::transcription::chunks::quiet_cut;
+use crate::transcription::models::TranscriptionSelection;
 use crate::transcription::pieces::PIECE_SAMPLES;
 
 /// Quiet cuts are 10–15 s apart, preserving phrase context instead of
@@ -49,27 +47,11 @@ impl Rolling {
             return None;
         }
         let (_, selection) = crate::app_settings::transcription_selection();
-        // Even when "Hex's model" is selected, Apple Speech stays single-shot.
-        if selection.model == TranscriptionModelId::AppleSpeech {
-            return None;
-        }
-        let engine = DICTATION_ENGINE
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()?;
         let chosen = selection.clone();
         Some(Self::new(
             cancel,
             selection,
-            Box::new(move |samples, cancel| {
-                if dictation_transcribing() || cancel.is_cancelled() {
-                    return Err(eyre!("capture words yielded"));
-                }
-                let engine = engine
-                    .upgrade()
-                    .ok_or_else(|| eyre!("the transcription engine stopped"))?;
-                submit(&engine, chosen.clone(), samples, cancel)
-            }),
+            Box::new(move |samples, cancel| submit(chosen.clone(), samples, cancel)),
         ))
     }
 
@@ -270,35 +252,25 @@ fn uses_hex() -> bool {
     }
 }
 
+/// Transcribes one piece on its own thread; a cancelled capture drops it.
 fn submit(
-    engine: &TranscriptionEngine,
     selection: TranscriptionSelection,
     samples: Vec<f32>,
     cancel: CancelToken,
 ) -> Result<Reply> {
-    engine.background_pending(move |model| {
-        // The engine's generation check refuses queued work when dictation
-        // intervenes. Recheck capture/selection at execution time as well.
-        if cancel.is_cancelled()
-            || dictation_transcribing()
-            || model.gguf_selection() != Some(&selection)
-            || crate::desktop::process_exit::quitting()
-        {
-            return Err(eyre!("capture words yielded or the model changed"));
-        }
-        with_job_cancel(&cancel, || {
-            heard_words(samples, |samples| {
-                #[cfg(target_os = "macos")]
-                let transcript = model
-                    .active()
-                    .ok_or_else(|| eyre!("the transcription model stopped"))?
-                    .transcribe_timed(samples)?;
-                #[cfg(not(target_os = "macos"))]
-                let transcript = model.transcribe_timed(samples)?;
+    let (send, reply) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("capture-words".into())
+        .spawn(move || {
+            let heard = heard_words(samples, |samples| {
+                let cancelled = || cancel.is_cancelled();
+                let transcript =
+                    crate::transcription::transcribe(&selection, &samples, &cancelled)?;
                 Ok(words_from_transcript(transcript, Some(selection.model)))
-            })
-        })
-    })
+            });
+            let _ = send.send(Some(heard));
+        })?;
+    Ok(reply)
 }
 
 #[cfg(test)]

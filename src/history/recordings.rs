@@ -184,9 +184,7 @@ pub(super) fn sweep(directory: &Path, below: u64, keep: impl Fn(u64) -> bool) {
 }
 
 /// Transcribes the recording at `path` again with `selection`, on a
-/// transcription service of its own: it runs on the dictation engine's model
-/// when that is the one asked for, yielding to dictation, or loads its own
-/// copy for this run. Blocks; call it off the UI thread.
+/// transcription service of its own. Blocks; call it off the UI thread.
 pub fn retranscribe(path: &Path, selection: TranscriptionSelection) -> Result<String, String> {
     let file = fs::File::open(path).map_err(|_| "The recording is gone.".to_string())?;
     let clip = AudioClip::decode_wav(BufReader::new(file)).map_err(|error| match error {
@@ -199,12 +197,7 @@ pub fn retranscribe(path: &Path, selection: TranscriptionSelection) -> Result<St
         .admit_audio()
         .ok_or_else(|| "Another transcription is running.".to_string())?;
     let result = handle
-        .transcribe(
-            selection,
-            clip,
-            admission,
-            crate::transcription::transcript::TimestampLevel::None,
-        )
+        .transcribe(selection, clip, admission)
         .map_err(describe)
         .and_then(|job| match job.wait_timeout(RETRANSCRIBE_DEADLINE) {
             Ok(Some(result)) => result.map_err(describe),
@@ -223,10 +216,7 @@ fn describe(error: TranscriptionServiceError) -> String {
         TranscriptionServiceError::QueueFull => "Another transcription is running.".into(),
         TranscriptionServiceError::Unavailable => "Transcription stopped.".into(),
         TranscriptionServiceError::Cancelled => "Transcription was cancelled.".into(),
-        TranscriptionServiceError::Timestamps => "The model cannot give these timings.".into(),
-        TranscriptionServiceError::Model(error) | TranscriptionServiceError::Inference(error) => {
-            error
-        }
+        TranscriptionServiceError::Inference(error) => error,
     }
 }
 
@@ -244,7 +234,6 @@ fn restrict_directory(_directory: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcription::models::{CustomModelId, TranscriptionModelId};
 
     #[test]
     fn newest_copyable_requires_keep_recordings_and_copy_dictation_audio() {
@@ -311,39 +300,5 @@ mod tests {
 
         crate::labs::apply(&crate::app_settings::LabsSettings::default());
         let _ = fs::remove_dir_all(&directory);
-    }
-
-    #[test]
-    fn transcribe_again_returns_once_the_run_ends() {
-        let directory = std::env::temp_dir().join(format!(
-            "hex-retranscribe-{}-{}",
-            std::process::id(),
-            crate::history::now_ms()
-        ));
-        write(
-            &directory,
-            1,
-            &Recording::from_samples(vec![0.0; SAMPLE_RATE as usize]),
-        )
-        .unwrap();
-        let recording = path(&directory, 1);
-        // A model that is not on this computer fails at once, without loading
-        // anything; the answer must still come back (#1089).
-        let selection = TranscriptionSelection {
-            model: TranscriptionModelId::Custom(
-                CustomModelId::parse("custom-0000000000000000").unwrap(),
-            ),
-            language: "en".into(),
-        };
-        let (sender, answer) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(retranscribe(&recording, selection));
-        });
-        let answered = answer.recv_timeout(Duration::from_secs(60));
-        let _ = fs::remove_dir_all(&directory);
-        assert!(
-            answered.expect("Transcribe again never answered").is_err(),
-            "a missing model cannot transcribe"
-        );
     }
 }

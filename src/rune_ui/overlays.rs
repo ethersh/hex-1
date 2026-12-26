@@ -3,7 +3,8 @@
 /// The one modal sheet currently open over the window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Modal {
-    Picker,
+    /// The Soniox API key.
+    ApiKey,
     RemoteDictation,
     Explainer,
     SoundSets,
@@ -20,14 +21,8 @@ pub(crate) enum Modal {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Menu {
     Microphone,
-    /// An input source's model in keyboard model switching.
-    InputSourceModel(usize),
-    /// An input source's language in keyboard model switching.
-    InputSourceLanguage(usize),
-    /// The installed models History's Transcribe again offers.
+    /// The language of History's Transcribe again, for that run.
     HistoryAgain,
-    /// The language of Transcribe again's chosen model, for that run.
-    HistoryAgainLanguage,
     /// The OpenCode thinking variant.
     Variant,
     /// The selected meeting's overflow menu.

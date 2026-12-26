@@ -1,19 +1,12 @@
-//! A capture's words, on the dictation engine's loaded model or Apple's:
-//! in-memory samples for a short capture, or `audio.wav` read in pieces for a
-//! streamed one.
+//! A capture's words, from Soniox or Apple's transcriber: in-memory samples
+//! for a short capture, or `audio.wav` read in pieces for a streamed one.
 
 mod remote;
 pub(super) mod rolling;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
-#[cfg(not(target_os = "macos"))]
-use std::sync::mpsc;
-
-#[cfg(not(target_os = "macos"))]
-use std::time::Duration;
 
 use color_eyre::eyre::{Result, eyre};
 use scrawl_capture::audio::RecordedAudio;
@@ -22,24 +15,10 @@ use scrawl_capture::model::TranscriptData;
 use scrawl_capture::transcribe::AppleTranscriber;
 use scrawl_capture::transcribe::Transcriber;
 
-use super::{DICTATION_ENGINE, SAMPLE_RATE, TimedWord, corrected_words, word_lag};
-use crate::transcription::engine::TranscriptionEngine;
+use super::{SAMPLE_RATE, TimedWord, ordered_words};
 use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
 use crate::transcription::pieces::{PieceError, Pieces};
 use crate::transcription::transcript::TranscriptSegment;
-
-#[cfg(not(target_os = "macos"))]
-const WORD_DICTATION_WAIT: Duration = Duration::from_secs(20);
-
-#[cfg(not(target_os = "macos"))]
-#[allow(clippy::type_complexity)]
-const _: fn(
-    &mut crate::transcription::local_transcriber::LocalTranscriber,
-    &[f32],
-) -> Result<(
-    String,
-    Vec<crate::transcription::local_transcriber::TimedSpan>,
-)> = crate::transcription::local_transcriber::LocalTranscriber::transcribe_words;
 
 /// One transcribed clip or 30 s piece before capture-clock offsetting.
 #[derive(Default)]
@@ -95,15 +74,6 @@ impl ChosenTranscriber {
         self.annotate && crate::app_settings::runtime_annotate_enabled()
     }
 
-    fn hex(&self) -> HexTranscriber {
-        HexTranscriber {
-            engine: DICTATION_ENGINE
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-        }
-    }
-
     fn outcome(
         result: anyhow::Result<Option<TranscriptData>>,
     ) -> anyhow::Result<Option<TranscriptData>> {
@@ -120,14 +90,14 @@ impl Transcriber for ChosenTranscriber {
             return Self::outcome(remote::transcribe_audio(audio, None, &self.cancel));
         }
         match crate::app_settings::capture_settings().transcriber {
-            crate::app_settings::CaptureTranscriber::Parakeet => self.hex().transcribe(audio),
+            crate::app_settings::CaptureTranscriber::Parakeet => HexTranscriber.transcribe(audio),
             #[cfg(target_os = "macos")]
             crate::app_settings::CaptureTranscriber::Apple => {
                 AppleTranscriber::default().transcribe(audio)
             }
             // Apple's SpeechAnalyzer is macOS's; elsewhere it is Hex's model.
             #[cfg(not(target_os = "macos"))]
-            crate::app_settings::CaptureTranscriber::Apple => self.hex().transcribe(audio),
+            crate::app_settings::CaptureTranscriber::Apple => HexTranscriber.transcribe(audio),
         }
     }
 
@@ -141,7 +111,7 @@ impl Transcriber for ChosenTranscriber {
         }
         match crate::app_settings::capture_settings().transcriber {
             crate::app_settings::CaptureTranscriber::Parakeet => {
-                self.hex().transcribe_wav(wav_path, duration_ms)
+                HexTranscriber.transcribe_wav(wav_path, duration_ms)
             }
             #[cfg(target_os = "macos")]
             crate::app_settings::CaptureTranscriber::Apple => {
@@ -149,7 +119,7 @@ impl Transcriber for ChosenTranscriber {
             }
             #[cfg(not(target_os = "macos"))]
             crate::app_settings::CaptureTranscriber::Apple => {
-                self.hex().transcribe_wav(wav_path, duration_ms)
+                HexTranscriber.transcribe_wav(wav_path, duration_ms)
             }
         }
     }
@@ -184,31 +154,23 @@ impl Transcriber for ChosenTranscriber {
     }
 }
 
-/// Word-timed transcription on the dictation engine's loaded model. It holds
-/// the engine weakly, so a capture still writing never keeps it alive.
-struct HexTranscriber {
-    engine: Option<Weak<TranscriptionEngine>>,
-}
+/// Word-timed transcription with Soniox.
+struct HexTranscriber;
 
 impl Transcriber for HexTranscriber {
     /// Word times are milliseconds from `audio.samples[0]`; the engine moves
     /// them onto the capture's clock and builds the segments.
     fn transcribe(&self, audio: &RecordedAudio) -> anyhow::Result<Option<TranscriptData>> {
-        let Some(engine) = &self.engine else {
-            return Ok(None);
-        };
         let samples = if audio.sample_rate == SAMPLE_RATE {
             audio.samples.clone()
         } else {
-            crate::dictation::try_resample_for_parakeet(&audio.samples, audio.sample_rate)
+            crate::dictation::try_resample(&audio.samples, audio.sample_rate)
                 .map_err(|error| anyhow::anyhow!(error))?
         };
         let (_, selection) = crate::app_settings::transcription_selection();
         let duration_ms = (samples.len() as u64) * 1_000 / u64::from(SAMPLE_RATE);
-        let piece = heard_words(samples, |samples| {
-            transcribe_words(engine, &selection, samples)
-        })
-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let piece = heard_words(samples, |samples| transcribe_words(&selection, &samples))
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
         let model_id = piece.model.unwrap_or(selection.model);
         Ok(Some(transcript(
             piece.text,
@@ -226,9 +188,6 @@ impl Transcriber for HexTranscriber {
         wav_path: &Path,
         _duration_ms: u64,
     ) -> anyhow::Result<Option<TranscriptData>> {
-        let Some(engine) = &self.engine else {
-            return Ok(None);
-        };
         let (_, selection) = crate::app_settings::transcription_selection();
         let mut pieces = match Pieces::open(wav_path) {
             Ok(pieces) => pieces,
@@ -248,7 +207,7 @@ impl Transcriber for HexTranscriber {
             }
         };
         let joined = transcribe_pieces(&mut pieces, |piece| {
-            heard_words(piece, |piece| transcribe_words(engine, &selection, piece))
+            heard_words(piece, |piece| transcribe_words(&selection, &piece))
         })
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
         let model_id = joined.actual_model.unwrap_or(selection.model);
@@ -274,8 +233,7 @@ fn transcript(
     // audio, and a clip held in memory is spread over the whole of it, as
     // `hex` does out of process. Both are estimates, never the model's times.
     let (words, estimated) = if !words.is_empty() {
-        let lag = (!spread).then(|| word_lag(model_id)).flatten();
-        (corrected_words(words, lag), spread)
+        (ordered_words(words), spread)
     } else if text.trim().is_empty() {
         (Vec::new(), false)
     } else {
@@ -292,50 +250,23 @@ fn transcript(
     }
 }
 
-/// A clip's or piece's words, with no model run for audio that surely holds
-/// no speech (a muted microphone, or the detector heard none): models such as
-/// Cohere and Whisper invent long, repeating text for silence (#3160), which
-/// dictation and meetings already keep away from them.
+/// A clip's or piece's words, with nothing sent for audio that holds nothing
+/// at all, such as a muted microphone's.
 fn heard_words(
     samples: Vec<f32>,
     transcribe: impl FnOnce(Vec<f32>) -> Result<HeardPiece>,
 ) -> Result<HeardPiece> {
-    heard_words_with(samples, true, transcribe)
-}
-
-/// Remote transcription never loads Silero VAD: it skips pieces whose every
-/// 20 ms frame is below -60 dBFS.
-fn heard_words_remote(
-    samples: Vec<f32>,
-    transcribe: impl FnOnce(Vec<f32>) -> Result<HeardPiece>,
-) -> Result<HeardPiece> {
-    heard_words_with(samples, false, transcribe)
-}
-
-fn heard_words_with(
-    samples: Vec<f32>,
-    speech_detector: bool,
-    transcribe: impl FnOnce(Vec<f32>) -> Result<HeardPiece>,
-) -> Result<HeardPiece> {
-    let silent = if speech_detector {
-        crate::transcription::speech_detector::holds_no_speech(&samples)
-    } else {
-        const SILENCE_POWER: f64 = 1e-6;
-        samples.chunks(320).all(|frame| {
-            frame
-                .iter()
-                .map(|sample| f64::from(*sample).powi(2))
-                .sum::<f64>()
-                / (frame.len() as f64)
-                < SILENCE_POWER
-        })
-    };
-    if silent {
+    if crate::transcription::holds_no_speech(&samples) {
         let audio_ms = samples.len() as u64 * 1_000 / u64::from(SAMPLE_RATE);
         tracing::info!(audio_ms, "skipped capture audio with no speech");
         return Ok(HeardPiece::default());
     }
     transcribe(samples)
+}
+
+fn transcribe_words(selection: &TranscriptionSelection, samples: &[f32]) -> Result<HeardPiece> {
+    let transcript = crate::transcription::transcribe(selection, samples, &|| false)?;
+    Ok(words_from_transcript(transcript, Some(selection.model)))
 }
 
 /// Transcribes saved pieces in order, moving each piece's words onto the
@@ -420,16 +351,6 @@ impl TranscribedPieces {
     }
 }
 
-/// Whether `error` is Apple Speech reporting that a non-silent audio window
-/// held no recognizable words (clicks, keyboard taps, or fan hum), rather than
-/// a backend or asset failure.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn is_apple_speech_no_speech(error: &color_eyre::Report) -> bool {
-    error
-        .chain()
-        .any(|cause| cause.to_string().contains("did not detect any speech"))
-}
-
 /// Converts native `Transcript` words (or per-segment spreads when only segment
 /// bounds were produced, as with Apple Speech) into `TimedWord`s.
 fn words_from_transcript(
@@ -483,66 +404,6 @@ fn words_from_segments(segments: &[TranscriptSegment]) -> Vec<TimedWord> {
         }));
     }
     out
-}
-
-/// The clip's text and words on the dictation engine's warm model.
-#[cfg(target_os = "macos")]
-fn transcribe_words(
-    engine: &Weak<TranscriptionEngine>,
-    selection: &TranscriptionSelection,
-    samples: Vec<f32>,
-) -> Result<HeardPiece> {
-    match crate::parakeet::transcribe_with_words(engine, selection, samples) {
-        Ok(transcript) => Ok(words_from_transcript(transcript, Some(selection.model))),
-        Err(error) if is_apple_speech_no_speech(&error) => Ok(HeardPiece {
-            model: Some(selection.model),
-            ..HeardPiece::default()
-        }),
-        Err(error) => Err(error),
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn wait_for_dictation_idle() -> Result<()> {
-    if !crate::transcription::engine::wait_for_dictation_transcription(WORD_DICTATION_WAIT) {
-        return Err(eyre!("Hex is quitting"));
-    }
-    Ok(())
-}
-
-/// The clip's text and words, as one foreground request on the Linux or
-/// Windows listener's engine: after the dictation already sent, never inside
-/// a live stream. Its model is whatever the listener has loaded.
-#[cfg(not(target_os = "macos"))]
-fn transcribe_words(
-    engine: &Weak<TranscriptionEngine>,
-    _selection: &TranscriptionSelection,
-    samples: Vec<f32>,
-) -> Result<HeardPiece> {
-    if samples.is_empty() {
-        return Ok(HeardPiece::default());
-    }
-    wait_for_dictation_idle()?;
-    let (send, transcript) = mpsc::sync_channel(1);
-    let offline: crate::transcription::engine::Offline = Box::new(move |model, samples| {
-        let model_id = model.model_id();
-        let result = model
-            .transcribe_timed(samples)
-            .map_err(|error| format!("{error:#}"))?;
-        let text = result.text.clone();
-        let _ = send.send((model_id, result));
-        Ok(text.into())
-    });
-    engine
-        .upgrade()
-        .ok_or_else(|| eyre!("the transcription engine stopped"))?
-        .foreground(samples, offline)?
-        .wait()
-        .map_err(|error| eyre!(error))?;
-    let (model_id, result) = transcript
-        .try_recv()
-        .map_err(|_| eyre!("the transcription returned no words"))?;
-    Ok(words_from_transcript(result, Some(model_id)))
 }
 
 #[cfg(test)]
@@ -634,12 +495,12 @@ mod tests {
         assert!(words[2].start_ms >= 57_000, "the third window is past 57 s");
     }
 
-    /// A model that gives no word times (GigaAM v3) said the text, so the
+    /// A transcript without word times still has its text, so the
     /// capture's words are spread over the clip as estimated times rather
     /// than left empty for the editor and the keyframes.
     #[test]
     fn a_model_without_word_times_spreads_its_text_over_the_clip() {
-        let model = TranscriptionModelId::GigaAmV3;
+        let model = TranscriptionModelId::Soniox;
         let untimed = transcript("make it blue".into(), Vec::new(), 4_000, false, model);
         assert!(untimed.estimated, "spread times are estimates");
         assert_eq!(untimed.text, "make it blue");
@@ -687,11 +548,10 @@ mod tests {
         assert_eq!(timed.words.len(), 1);
     }
 
-    /// A muted microphone's capture never reaches the model, with or without
-    /// the speech detector, while quiet audio still does.
+    /// A muted microphone's capture never reaches Soniox, while
+    /// quiet audio still does.
     #[test]
     fn a_silent_capture_never_reaches_the_model() {
-        let _unavailable = crate::transcription::speech_detector::override_for_test(None);
         let mut ran = 0;
         let heard = heard_words(vec![0.0; 16_000 * 20], |_| {
             ran += 1;
@@ -767,43 +627,5 @@ mod tests {
             (30_000..61_000).contains(&last_start),
             "the last piece sits past the first: {last_start}"
         );
-    }
-
-    #[test]
-    fn apple_speech_no_speech_is_treated_as_empty_and_segments_preserve_bounds() {
-        let err = eyre!("Apple Speech did not detect any speech.");
-        assert!(is_apple_speech_no_speech(&err));
-        assert!(!is_apple_speech_no_speech(&eyre!(
-            "Speech Recognition access is required to use Apple Speech."
-        )));
-
-        let piece = words_from_transcript(
-            crate::transcription::transcript::Transcript {
-                text: "click here then save".into(),
-                segments: vec![
-                    TranscriptSegment {
-                        start_ms: 1_200,
-                        end_ms: 1_800,
-                        text: "click here".into(),
-                    },
-                    TranscriptSegment {
-                        start_ms: 8_000,
-                        end_ms: 8_600,
-                        text: "then save".into(),
-                    },
-                ],
-                words: Vec::new(),
-            },
-            Some(TranscriptionModelId::AppleSpeech),
-        );
-        assert!(
-            piece.estimated,
-            "segment-spread word times are marked estimated"
-        );
-        assert_eq!(piece.words.len(), 4);
-        assert_eq!(piece.words[0].start_ms, 1_200);
-        assert_eq!(piece.words[1].end_ms, 1_800);
-        assert_eq!(piece.words[2].start_ms, 8_000);
-        assert_eq!(piece.words[3].end_ms, 8_600);
     }
 }
